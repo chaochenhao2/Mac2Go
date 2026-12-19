@@ -49,7 +49,7 @@ cat > /etc/apk/repositories <<EOF
 https://mirrors.tuna.tsinghua.edu.cn/alpine/v${MAJMIN}/main
 https://mirrors.tuna.tsinghua.edu.cn/alpine/v${MAJMIN}/community
 EOF
-apk add --no-cache parted e2fsprogs dosfstools util-linux tar zstd gcc musl-dev bash xz || fail "apk add 失败"
+apk add --no-cache parted e2fsprogs dosfstools util-linux tar zstd gcc musl-dev linux-headers bash xz || fail "apk add 失败"
 
 log "分区 /dev/vda"
 parted -s -a optimal /dev/vda mklabel gpt \
@@ -63,16 +63,18 @@ mkfs.vfat -F 32 -n MAC2GO_ESP /dev/vda1 || fail "mkfs.vfat 失败"
 mkfs.ext4 -F -q -L MAC2GO /dev/vda2 || fail "mkfs.ext4 失败"
 
 log "挂载目标分区并解包 Arch Linux bootstrap"
-mkdir -p "$TARGET" "$TARGET/boot"
+mkdir -p "$TARGET"
 mount /dev/vda2 "$TARGET" || fail "挂载根分区失败"
-mount /dev/vda1 "$TARGET/boot" || fail "挂载 ESP 失败"
 
-tar --zstd -xf "$CACHE/archlinux-bootstrap.tar.zst" -C "$TARGET" || fail "解包 bootstrap 失败"
+tar --zstd --xattrs --xattrs-include='*' -xf "$CACHE/archlinux-bootstrap.tar.zst" -C "$TARGET" || fail "解包 bootstrap 失败"
 TOP=$(ls -d "$TARGET"/root.* 2>/dev/null | head -n1 || true)
 if [ -n "$TOP" ]; then
     # 用 bash 处理 dotglob，把 bootstrap 顶层根目录内容上移
     bash -c "shopt -s dotglob nullglob; mv '$TOP'/* '$TARGET'/ && rmdir '$TOP'"
 fi
+# bootstrap 解包完成后再挂 ESP（否则 /mnt/target/boot 被占住，mv 会 EBUSY）
+mkdir -p "$TARGET/boot"
+mount /dev/vda1 "$TARGET/boot" || fail "挂载 ESP 失败"
 
 log "写入清华 Arch 镜像源与 DNS"
 cat > "$TARGET/etc/pacman.d/mirrorlist" <<'EOF'

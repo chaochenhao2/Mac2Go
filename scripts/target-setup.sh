@@ -134,6 +134,8 @@ EOF
 ls -la /boot /boot/loader/entries
 
 log "验证 reims-ctl 可运行"
+ldd /opt/reims-vgpu/bin/reims-ctl 2>/dev/null | grep "not found" || true
+ldd /opt/reims-vgpu/qemu/bin/qemu-system-x86_64 2>/dev/null | grep "not found" || true
 if reims-ctl --version; then
     echo "reims-ctl --version 正常"
 else

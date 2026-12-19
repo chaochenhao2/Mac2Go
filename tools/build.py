@@ -30,6 +30,8 @@ from pathlib import Path
 WORKSPACE = Path(__file__).resolve().parent.parent
 CACHE_DIR = Path("D:/_work/reims-cache")
 PAYLOAD_DIR = Path("D:/_work/mac2go-payload")
+# vvfat 缓存盘只放构建真正需要的三个大文件（vvfat 对目录大小有限制，不能把杂项都塞进去）
+VVFAT_CACHE_DIR = Path("D:/_work/mac2go-cache")
 OUT_DIR = WORKSPACE / "out"
 IMAGE_PATH = OUT_DIR / "mac2go.img"
 LOG_PATH = OUT_DIR / "build.log"
@@ -166,9 +168,23 @@ def run_build(timeout: float, keep_running: bool) -> int:
     ensure_image(SIZE, FRESH)
 
     LOG_PATH.write_bytes(b"")
+
+    VVFAT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    for src in (ALPINE_ISO, BOOTSTRAP, REIMS_TAR):
+        dst = VVFAT_CACHE_DIR / src.name
+        if dst.exists() and dst.stat().st_size == src.stat().st_size:
+            continue
+        if dst.exists():
+            dst.unlink()
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copyfile(src, dst)
+    print(f"[build] vvfat 缓存目录: {VVFAT_CACHE_DIR} ({sum(p.stat().st_size for p in VVFAT_CACHE_DIR.iterdir()) / 1048576:.1f} MiB)")
+
     # 相对 D:\ 的路径，避免 vvfat 解析盘符冒号
     payload_rel = "_work/mac2go-payload"
-    cache_rel = "_work/reims-cache"
+    cache_rel = "_work/mac2go-cache"
     image_rel = str(IMAGE_PATH).replace("\\", "/")
 
     cmd = [

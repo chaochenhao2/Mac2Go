@@ -1,0 +1,89 @@
+# Mac2Go 架构与构建说明
+
+## 1. 总览
+
+```
+┌──────────────────────────── 目标盘 out/mac2go.img（可 dd 到 U 盘 / 直接 QEMU 启动）────────────────────────────┐
+│ GPT                                                                                                          │
+│  ├─ /dev/vda1  1 GiB  FAT32  label=MAC2GO_ESP  → /boot   systemd-boot + 内核 + initramfs                     │
+│  └─ /dev/vda2  其余   ext4   label=MAC2GO      → /       Arch Linux 根文件系统 + /var/lib/mac2go（持久数据） │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+启动链：
+
+1. UEFI → systemd-boot → `vmlinuz-linux`（Arch 7.3.x）+ `initramfs-linux.img`（含 USB/NVMe/SATA/文件系统驱动，不带 autodetect，便于到处插）
+2. systemd：
+   - `mac2go-data.service`：确定 `/var/lib/mac2go`（整盘根分区可直接写；live 场景会找 `LABEL=MAC2GO_DATA` 挂载）
+   - `mac2go-live-user.service`：创建免密 `liveuser`（加入 wheel,video,input,render,audio,kvm 组，sudo NOPASSWD）
+   - `mac2go-hotkeyd.service`：全局热键守护（root）
+   - `NetworkManager.service`、`getty@tty1`（自动登录 liveuser）、`getty@tty2`（自动登录 root）
+3. tty1 登录 shell → `/etc/profile.d/mac2go-tty1.sh` → `mac2go-session` → `sway --config /etc/mac2go/sway.conf`
+4. sway 启动 `mac2go-tui-sway`：`foot` 全屏终端运行 `mac2go tui`（Python curses 向导）
+5. 向导流程：
+   - 欢迎页（显示持久目录状态）
+   - **网络向导**（`netwizard.py`）：
+     - 枚举 `/sys/class/net` 物理网卡（有线/无线）
+     - 有线已插线（`carrier==1`）→ 10 秒倒计时自动选有线（`nmcli device connect` + DHCP + ping 连通性检查）；按 `W` 改用无线，`S` 跳过
+     - 无线：`nmcli device wifi list --rescan yes` 扫描，合并 `wifi.json` 与 NetworkManager 已保存配置，已保存网络置顶（★已保存）；支持选网、输密码（掩码、Tab 显隐）、手动输入隐藏 SSID；成功后写入 `/var/lib/mac2go/wifi.json`（0600）
+   - **硬件检测**（`hwdetect.py`）：
+     - 读 `/sys/class/drm/card*/device` 的 vendor/device/driver/boot_vga/IOMMU 组
+     - 调 `reims-ctl gpus` 获取 Vulkan GPU 名称与 ICD
+     - 判定：IOMMU + vfio-pci + 非 boot_vga 的 AMD 独显 + IOMMU 组干净 → `passthrough`；否则 `vgpu`
+     - 检测屏幕分辨率（`/sys/class/drm/card*-*/modes`，可被 `MAC2GO_RESOLUTION` 覆盖）
+   - **准备虚拟机**（`vmm.py`/`reimsctl.py`）：
+     - 环境变量固定：`XDG_CONFIG_HOME/XDG_DATA_HOME/XDG_CACHE_HOME/HOME` 全指向 `/var/lib/mac2go`
+     - 首次：`reims-ctl create mac --dir /var/lib/mac2go/vms/mac --macos tahoe ...`（向 Apple 下载恢复镜像 + 建 OpenCore 与磁盘）
+     - 每次：`reims-ctl set mac --cpus --memory --resolution --borderless true --audio true --logs true --graphics ...`
+     - vCPU / 内存按本机自动取（`sizing()`，可 `MAC2GO_VM_CPUS`/`MAC2GO_VM_MEMORY` 覆盖）
+   - **启动**：写 `/run/mac2go/launch.json`，`swaymsg exec /usr/local/bin/mac2go vm-start`，然后 TUI 退出 → foot 关闭 → QEMU 无边框窗口铺满屏幕
+6. `mac2go vm-start`：前台运行 `reims-ctl start mac`（QEMU 在 systemd 用户 scope 里），日志写 `/var/lib/mac2go/logs/vm-start.log`；QEMU 退出后 `swaymsg exit`，sway 结束会回到 tty1 登录 shell
+7. 热键守护 `mac2go-hotkeyd`（C，静态 musl 二进制）：
+   - 扫描 `/dev/input/event*`，挑出键盘（有 KEY_A..KEY_Z/ENTER/SPACE，无 ABS_X；排除自己的 uinput 设备），`EVIOCGRAB` 抢占
+   - 把 EV_KEY/EV_SYN/EV_MSC 原样写入 `/dev/uinput` 虚拟键盘，Wayland/QEMU 照常收到输入
+   - 监听 Control + Super + Alt + Shift 四修饰键同时按下（边沿触发），通过 `/dev/tty0` 的 `VT_ACTIVATE/VT_WAITACTIVE` 在 tty1/tty2 之间切换
+8. tty2：root shell + `/etc/profile.d/mac2go-tty2.sh` 提示；可用 `mac2go back|stop|status|logs|doctor`
+
+## 2. 目录与文件
+
+| 路径 | 作用 |
+|---|---|
+| `src/launcher/mac2go/__main__.py` | 子命令：tui / vm-start / back / stop / status / logs / doctor |
+| `src/launcher/mac2go/paths.py` | `/var/lib/mac2go` 路径解析、持久性判定 |
+| `src/launcher/mac2go/store.py` | `wifi.json` / `state.json` 原子写入（0600） |
+| `src/launcher/mac2go/tui.py` | curses 组件（中文宽字符安全裁剪/折行、菜单、输入框、信息页） |
+| `src/launcher/mac2go/netwizard.py` | 网络向导全套逻辑 |
+| `src/launcher/mac2go/hwdetect.py` | GPU/IOMMU/vfio/分辨率检测与模式判定 |
+| `src/launcher/mac2go/reimsctl.py` | reims-ctl 查找、环境、`gpus`/`list`/流式执行 |
+| `src/launcher/mac2go/vmm.py` | 宿主机准备、建 VM、启动、直通分支（实验） |
+| `src/launcher/mac2go/wizard.py` | 主流程与界面 |
+| `src/hotkeyd/mac2go-hotkeyd.c` | 全局热键守护 |
+| `rootfs/` | 叠加到目标根的文件（sway/foot 配置、systemd 单元、profile.d、udev、sysctl、启动脚本） |
+| `scripts/packages.txt` | Arch 包清单（含 reims-vgpu 运行时依赖） |
+| `scripts/builder-run.sh` | 在 Alpine 构建机里：apk 装工具→分区→mkfs→解包 bootstrap→编译 hotkeyd→chroot |
+| `scripts/target-setup.sh` | 在 Arch chroot 里：pacman 安装、mkinitcpio、解包 reims-vgpu 到 `/opt/reims-vgpu`、叠加 rootfs、enable 单元、systemd-boot、fstab |
+| `tools/build.py` | Windows 侧：复制载荷、提取 Alpine 内核、启动 QEMU+WHPX、串口自动化执行 builder-run.sh |
+| `tools/run_test_vm.py` | Windows 侧：OVMF 启动产出镜像，QMP 截屏 + 串口日志 |
+
+## 3. 构建依赖（均已缓存在 `D:\_work\reims-cache\`）
+
+| 文件 | 大小 | 来源 |
+|---|---|---|
+| `alpine-virt.iso`（3.25.1） | 68 MB | 清华 Alpine 镜像（仅作构建机，内存运行） |
+| `archlinux-bootstrap.tar.zst`（2026.12.01） | 128 MB | 清华 Arch 镜像（目标根底包 + pacman） |
+| `reims-vgpu-linux-x86_64.tar.gz`（2026-12-17.85d71eb） | 254 MB | GitHub release（gh-proxy.org 加速） |
+| `ovmf2/usr/share/edk2/x64/OVMF_CODE.4m.fd` 等 | ~10 MB | 清华 Arch extra `edk2-ovmf`（测试虚拟机用） |
+
+构建命令（无需 WSL）：
+
+```bash
+python tools/build.py --fresh --size 10G
+python tools/run_test_vm.py --seconds 80
+```
+
+## 4. 已知问题 / 待办
+
+- 直通分支（`vmm.start_passthrough`）为实验实现：用 `reims-ctl command` 导出 QEMU 脚本后替换显卡设备为 `vfio-pci`，尚未在 AMD 独显机器上实测。
+- 真实硬件（Ryzen 7 H 255 + Radeon 780M）上的 Reims vGPU 性能/稳定性需用户上机实测（QEMU 测试机只能验证启动链与向导界面，Vulkan 只有 llvmpipe）。
+- 安装完整 macOS 需要 30–40 GB 磁盘；当前 10G 镜像只够到 macOS 恢复界面。后续可做 U 盘镜像时扩大根分区或自动创建 MAC2GO_DATA 分区。
+- `reims-ctl` 首次 `create` 需联网下载约 1 GB 恢复镜像，依赖网络向导配置好网络。

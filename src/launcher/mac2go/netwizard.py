@@ -158,7 +158,8 @@ def wait_for_ip(iface: str, timeout: float = 20) -> str:
 def is_online() -> bool:
     if shutil.which("ping"):
         for host in ("223.5.5.5", "1.1.1.1", "8.8.8.8"):
-            rc, _ = run_cmd(["ping", "-c", "1", "-W", "2", host], timeout=5)
+            # 用 root 执行，避免普通用户缺少 cap_net_raw 时 ping 报权限错误
+            rc, _ = run_cmd(priv() + ["ping", "-c", "1", "-W", "2", host], timeout=5)
             if rc == 0:
                 return True
         return False

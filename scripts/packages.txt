@@ -72,14 +72,11 @@ systemd-libs
 gtk3
 cairo
 libepoxy
-libgbm
-libgdk-pixbuf2
+gdk-pixbuf2
 libpng
 ncurses
 libseccomp
-libselinux
 libva
-libva-mesa-driver
 
 # 系统工具
 iproute2
