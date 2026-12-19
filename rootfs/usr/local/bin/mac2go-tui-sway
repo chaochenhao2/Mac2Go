@@ -1,0 +1,3 @@
+#!/bin/bash
+# 在 sway 里全屏打开 foot 终端并运行启动向导 TUI
+exec foot -c /etc/mac2go/foot.ini --app-id=mac2go-tui -e /usr/local/bin/mac2go tui

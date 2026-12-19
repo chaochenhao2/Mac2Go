@@ -1,0 +1,137 @@
+"""mac2go 命令行入口。
+
+子命令：
+  tui        默认；运行启动向导（在 sway + foot 里执行）
+  vm-start   由 swaymsg exec 拉起的前台进程：启动 QEMU 并等待退出，然后关闭 sway
+  back       切回 tty1（macOS / sway 所在虚拟终端）
+  stop       强制关闭 macOS 虚拟机
+  status     显示当前状态（VM、网络、持久分区）
+  logs       查看启动日志
+  doctor     自检：依赖、权限、Vulkan、KVM 等
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from . import __version__, hwdetect, netwizard, reimsctl, vmm, wizard
+from .paths import Paths, VM_NAME
+from .store import Store
+
+
+def _chvt(n: int) -> bool:
+    try:
+        import fcntl
+        fd = os.open("/dev/tty0", os.O_RDWR)
+        try:
+            fcntl.ioctl(fd, 0x5606, n)  # VT_ACTIVATE
+            fcntl.ioctl(fd, 0x5607, n)  # VT_WAITACTIVE
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        rc, _ = netwizard.run_cmd(netwizard.priv() + ["chvt", str(n)], timeout=5)
+        return rc == 0
+
+
+def cmd_back() -> int:
+    ok = _chvt(1)
+    print("已切回 macOS 画面（tty1）" if ok else "切换失败：需要 root 权限")
+    return 0 if ok else 1
+
+
+def cmd_stop() -> int:
+    paths = Paths()
+    code, out = reimsctl.run_ctl(["stop", VM_NAME, "--force"], paths, timeout=90)
+    print(out or ("已发送强制关机" if code == 0 else f"停止失败（退出码 {code}）"))
+    return code
+
+
+def cmd_status() -> int:
+    paths = Paths()
+    store = Store(paths.wifi_json, paths.state_json)
+    print(f"Mac2Go {__version__}")
+    print(f"持久目录: {paths.data_dir}  ({'持久 ✔' if paths.persistent else (paths.note or '临时')})")
+    if shutil.which("ip"):
+        rc, out = netwizard.run_cmd(["ip", "-brief", "addr"], timeout=5)
+        print("网络接口:\n" + out)
+    st = store.state()
+    if st:
+        print("上次配置: " + ", ".join(f"{k}={v}" for k, v in st.items()))
+    rc, out = reimsctl.run_ctl(["show", VM_NAME], paths, timeout=30)
+    print("虚拟机:\n" + (out if out else "（尚未创建）"))
+    return 0
+
+
+def cmd_logs() -> int:
+    paths = Paths()
+    for name in ("vm-start.log",):
+        p = paths.logs_dir / name
+        if p.exists():
+            print(f"===== {p} =====")
+            print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]))
+    p = Path("/tmp/mac2go-session.log")
+    if p.exists():
+        print(f"===== {p} =====")
+        print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]))
+    return 0
+
+
+def cmd_doctor() -> int:
+    paths = Paths()
+    ok_all = True
+
+    def check(name: str, ok: bool, detail: str = "") -> None:
+        nonlocal ok_all
+        if not ok:
+            ok_all = False
+        print(f"[{'ok' if ok else 'FAIL'}] {name}" + (f": {detail}" if detail else ""))
+
+    check("持久目录", paths.persistent, str(paths.data_dir) + (" " + paths.note if paths.note else ""))
+    ctl = reimsctl.find_ctl()
+    check("reims-ctl", bool(ctl), ctl or "未找到")
+    check("KVM (/dev/kvm)", Path("/dev/kvm").exists())
+    check("udmabuf (/dev/udmabuf)", Path("/dev/udmabuf").exists())
+    hw = hwdetect.detect(paths)
+    check("Vulkan 硬件 GPU", bool(hw["vk_real"]), ", ".join(g["name"] for g in hw["vk_real"]) or "无（可能只有 llvmpipe）")
+    check("IOMMU", hw["iommu"], "已启用" if hw["iommu"] else "未启用（直通不可用，vGPU 不需要）")
+    check("sway", bool(shutil.which("sway")), shutil.which("sway") or "未安装")
+    check("nmcli", bool(shutil.which("nmcli")), netwizard.nl())
+    print(f"模式: {hw['mode']} — {hw['mode_reason']}；分辨率 {hw['resolution']}")
+    return 0 if ok_all else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    cmd = args[0] if args else "tui"
+    if cmd == "tui":
+        wizard.run_tui()
+        return 0
+    if cmd == "vm-start":
+        return vmm.vm_start_main()
+    if cmd == "back":
+        return cmd_back()
+    if cmd == "stop":
+        return cmd_stop()
+    if cmd == "status":
+        return cmd_status()
+    if cmd == "logs":
+        return cmd_logs()
+    if cmd == "doctor":
+        return cmd_doctor()
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if cmd in ("-V", "--version"):
+        print(__version__)
+        return 0
+    print(f"未知子命令: {cmd}\n{__doc__}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

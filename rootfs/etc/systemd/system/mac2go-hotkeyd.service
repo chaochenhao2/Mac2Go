@@ -1,0 +1,13 @@
+[Unit]
+Description=Mac2Go global hotkey daemon (Ctrl+Win+Alt+Shift toggles tty1/tty2)
+After=local-fs.target
+Before=graphical.target getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/mac2go-hotkeyd --tty-a 1 --tty-b 2
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

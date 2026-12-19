@@ -1,0 +1,5 @@
+# Reims vGPU 通过 /dev/udmabuf 把 guest 显存交给 GPU；live 单用户系统直接放开权限
+KERNEL=="udmabuf", GROUP="kvm", MODE="0666"
+KERNEL=="kvm", GROUP="kvm", MODE="0666"
+# 给虚拟机直通 USB 设备（与 reims-vgpu 安装脚本的规则一致）
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{bDeviceClass}!="09", GROUP="kvm", MODE="0664", TAG+="uaccess"

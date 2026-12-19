@@ -1,0 +1,35 @@
+#!/bin/bash
+# 持久化数据目录：/var/lib/mac2go
+#  - 整盘镜像（根文件系统为 ext4 等）：直接用根分区上的 /var/lib/mac2go（天然持久）
+#  - live ISO / squashfs（根为 overlay/tmpfs）：寻找 LABEL=MAC2GO_DATA 的分区并挂载
+set -u
+DIR=/var/lib/mac2go
+mkdir -p "$DIR"
+
+root_fs=$(findmnt -n -o FSTYPE / 2>/dev/null || true)
+case "$root_fs" in
+    ext2|ext3|ext4|xfs|btrfs|f2fs|ntfs3)
+        echo "mac2go-data: 根分区可写（$root_fs），使用 $DIR"
+        ;;
+    *)
+        dev=$(blkid -L MAC2GO_DATA 2>/dev/null || true)
+        if [ -n "$dev" ] && ! mountpoint -q "$DIR"; then
+            if mount -o rw,noatime "$dev" "$DIR"; then
+                echo "mac2go-data: 已挂载持久分区 $dev -> $DIR"
+            else
+                echo "mac2go-data: 挂载 $dev 失败，使用临时目录" >&2
+                mkdir -p /run/mac2go && touch /run/mac2go/ephemeral
+            fi
+        elif [ -n "$dev" ]; then
+            echo "mac2go-data: $DIR 已是挂载点"
+        else
+            echo "mac2go-data: 未找到 LABEL=MAC2GO_DATA 分区，本次使用临时层"
+            mkdir -p /run/mac2go && touch /run/mac2go/ephemeral
+        fi
+        ;;
+esac
+
+if id liveuser >/dev/null 2>&1; then
+    chown -R liveuser:liveuser "$DIR" 2>/dev/null || true
+fi
+exit 0

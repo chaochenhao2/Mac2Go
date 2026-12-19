@@ -1,0 +1,12 @@
+[Unit]
+Description=Mac2Go persistent data directory (/var/lib/mac2go)
+After=local-fs.target
+Before=mac2go-live-user.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/mac2go-data-mount
+
+[Install]
+WantedBy=multi-user.target

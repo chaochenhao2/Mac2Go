@@ -1,0 +1,585 @@
+"""网络向导：有线自动优先（倒计时），否则扫描 WiFi → 选择/输入密码 → 保存。
+
+依赖 NetworkManager（nmcli）与 wpa_supplicant；Reims OS / 我们的根文件系统已内置。
+已保存的 WiFi（SSID + 密码）同时写入持久分区 /var/lib/mac2go/wifi.json（0600）。
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from . import tui
+from .store import Store
+
+WIRED_COUNTDOWN = 10  # 秒
+
+
+@dataclass
+class NetResult:
+    kind: str = "none"          # wired / wifi / none
+    iface: str = ""
+    ssid: str = ""
+    online: bool = False
+    detail: str = ""
+
+
+# ---------------------------------------------------------------- 基础设施
+
+def run_cmd(args: list[str], timeout: float = 15, text_input: str | None = None) -> tuple[int, str]:
+    try:
+        p = subprocess.run(
+            args, input=text_input, capture_output=True, text=True,
+            timeout=timeout, errors="replace",
+        )
+        out = (p.stdout or "") + (p.stderr or "")
+        return p.returncode, out.strip()
+    except FileNotFoundError:
+        return 127, f"未找到命令: {args[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "命令超时"
+    except OSError as exc:
+        return 126, f"执行失败: {exc}"
+
+
+def nl() -> str:
+    return shutil.which("nmcli") or "/usr/bin/nmcli"
+
+
+def has_nmcli() -> bool:
+    return Path(nl()).exists()
+
+
+_SUDO: list[str] | None = None
+
+
+def priv() -> list[str]:
+    """返回以 root 运行命令所需的前缀（[] 表示当前就是 root）。"""
+    global _SUDO
+    if _SUDO is not None:
+        return _SUDO
+    if os.geteuid() == 0:
+        _SUDO = []
+    elif shutil.which("sudo"):
+        rc, _ = run_cmd(["sudo", "-n", "true"], timeout=5)
+        _SUDO = ["sudo", "-n"] if rc == 0 else []
+    else:
+        _SUDO = []
+    return _SUDO
+
+
+def terse_split(line: str) -> list[str]:
+    """解析 nmcli -t 的转义冒号格式。"""
+    fields, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    fields.append("".join(cur))
+    return fields
+
+
+def _read_int(path: Path) -> int:
+    try:
+        return int(path.read_text(encoding="utf-8", errors="replace").strip())
+    except (OSError, ValueError):
+        return -1
+
+
+def classify_interfaces() -> dict[str, list[dict]]:
+    """枚举物理网卡。有线：/sys/class/net/<n>/device 存在且非无线；无线：有 wireless/phy80211。"""
+    wired: list[dict] = []
+    wireless: list[dict] = []
+    root = Path("/sys/class/net")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        names = []
+    for name in names:
+        if name == "lo":
+            continue
+        base = root / name
+        if not (base / "device").exists():
+            continue  # 虚拟接口（docker0、tun 等）
+        if (base / "wireless").exists() or (base / "phy80211").exists():
+            wireless.append({
+                "name": name,
+                "operstate": _read_text(base / "operstate"),
+            })
+        else:
+            wired.append({
+                "name": name,
+                "carrier": _read_int(base / "carrier") == 1,
+                "operstate": _read_text(base / "operstate"),
+                "speed": _read_int(base / "speed"),
+            })
+    return {"wired": wired, "wireless": wireless}
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def ipv4_of(iface: str) -> str:
+    rc, out = run_cmd(["ip", "-4", "-o", "addr", "show", "dev", iface, "scope", "global"], timeout=5)
+    if rc != 0:
+        return ""
+    for part in out.split():
+        if "/" in part and part.split("/")[0].count(".") == 3:
+            return part.split("/")[0]
+    return ""
+
+
+def wait_for_ip(iface: str, timeout: float = 20) -> str:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        ip = ipv4_of(iface)
+        if ip:
+            return ip
+        time.sleep(0.5)
+    return ""
+
+
+def is_online() -> bool:
+    if shutil.which("ping"):
+        for host in ("223.5.5.5", "1.1.1.1", "8.8.8.8"):
+            rc, _ = run_cmd(["ping", "-c", "1", "-W", "2", host], timeout=5)
+            if rc == 0:
+                return True
+        return False
+    # 没有 ping 时退回 TCP 探测
+    import socket
+    for host, port in (("223.5.5.5", 53), ("1.1.1.1", 443)):
+        try:
+            with socket.create_connection((host, port), timeout=2):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+# ---------------------------------------------------------------- 有线
+
+def connect_wired(iface: str, timeout: float = 30) -> tuple[bool, str]:
+    p = priv()
+    run_cmd(p + [nl(), "device", "set", iface, "managed", "yes"], timeout=8)
+    rc, out = run_cmd(p + [nl(), "--wait", str(int(timeout)), "device", "connect", iface], timeout=timeout + 15)
+    ip = wait_for_ip(iface, timeout=15)
+    if rc == 0 and ip:
+        return True, f"已连接，IP 地址 {ip}"
+    if ip:
+        return True, f"已连接，IP 地址 {ip}"
+    detail = out.splitlines()[-1] if out else "未知错误"
+    return False, f"连接失败：{detail}"
+
+
+# ---------------------------------------------------------------- 无线
+
+def scan_wifi(iface: str, timeout: float = 25) -> tuple[list[dict], str]:
+    """扫描附近 WiFi。返回 (网络列表, 错误信息)。"""
+    p = priv()
+    run_cmd(p + [nl(), "radio", "wifi", "on"], timeout=8)
+    run_cmd(p + [nl(), "device", "set", iface, "managed", "yes"], timeout=8)
+    rc, out = run_cmd(
+        p + [nl(), "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+             "ifname", iface, "--rescan", "yes"],
+        timeout=timeout,
+    )
+    nets: dict[str, dict] = {}
+    if out:
+        for line in out.splitlines():
+            fields = terse_split(line)
+            if len(fields) < 4:
+                continue
+            in_use, ssid, sig_s, sec = fields[0], fields[1], fields[2], fields[3]
+            ssid = ssid.strip("\x00")
+            if not ssid:
+                continue
+            try:
+                sig = int(sig_s)
+            except ValueError:
+                sig = 0
+            old = nets.get(ssid)
+            if old is None or sig > old["signal"]:
+                nets[ssid] = {
+                    "ssid": ssid,
+                    "signal": sig,
+                    "security": "" if sec in ("", "--") else sec,
+                    "in_use": in_use.strip() == "*",
+                }
+    if not nets and rc != 0:
+        detail = out.splitlines()[-1] if out else "扫描失败"
+        return [], detail
+    return sorted(nets.values(), key=lambda n: n["signal"], reverse=True), ""
+
+
+def nm_profiles() -> set[str]:
+    """NetworkManager 里已保存的 WiFi 连接名（802-11-wireless）。"""
+    rc, out = run_cmd(priv() + [nl(), "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=10)
+    saved: set[str] = set()
+    if rc == 0:
+        for line in out.splitlines():
+            fields = terse_split(line)
+            if len(fields) >= 2 and fields[1].startswith("802-11-wireless"):
+                saved.add(fields[0])
+    return saved
+
+
+def connect_wifi(iface: str, ssid: str, psk: str | None, hidden: bool = False,
+                 timeout: float = 45) -> tuple[bool, str]:
+    p = priv()
+    # 同名旧配置可能存着旧密码，先删掉，确保用本次输入的密码
+    if psk is not None:
+        run_cmd(p + [nl(), "connection", "delete", "id", ssid], timeout=8)
+    cmd = p + [nl(), "--wait", str(int(timeout)), "device", "wifi", "connect", ssid]
+    if psk:
+        cmd += ["password", psk]
+    cmd += ["ifname", iface]
+    if hidden:
+        cmd += ["hidden", "yes"]
+    rc, out = run_cmd(cmd, timeout=timeout + 15)
+    ip = wait_for_ip(iface, timeout=20)
+    if rc == 0 and ip:
+        return True, f"已连接，IP 地址 {ip}"
+    if ip and rc == 0:
+        return True, f"已连接，IP 地址 {ip}"
+    detail = out.splitlines()[-1] if out else "未知错误"
+    if "Secrets were required" in out or "password" in out.lower() or "No network with SSID" in out:
+        return False, "连接失败：密码错误或信号太弱"
+    return False, f"连接失败：{detail}"
+
+
+def signal_bars(sig: int) -> str:
+    if sig >= 75:
+        return "▂▄▆█"
+    if sig >= 50:
+        return "▂▄▆_"
+    if sig >= 25:
+        return "▂▄__"
+    return "▂___"
+
+
+# ---------------------------------------------------------------- UI
+
+def _wired_countdown(ui: tui.UI, iface: str, has_wifi: bool) -> str:
+    """有线已插线：倒计时结束自动选有线。返回 wired / wireless / skip。"""
+    start = time.monotonic()
+    total = WIRED_COUNTDOWN
+    while True:
+        elapsed = time.monotonic() - start
+        left = max(0.0, total - elapsed)
+        if left <= 0:
+            return "wired"
+        h, w = ui.size()
+        y = ui._header("1/3 网络", "有线连接")
+        bottom = ui._footer("Enter 立即使用有线   W 改用无线   S 跳过网络")
+        row = y + 1
+        bar_w = max(10, min(40, w - 16))
+        filled = int(bar_w * (1 - left / total))
+        bar = "█" * filled + "░" * (bar_w - filled)
+        lines = [
+            ("检测到网线已连接 ✔", tui.C_OK),
+            (f"网卡：{iface}  链路已连通", 0),
+            ("", 0),
+            (f"{int(left + 0.999)} 秒后自动使用有线网络（DHCP）", tui.C_ACCENT),
+            (f"  [{bar}]", tui.C_ACCENT),
+            ("", 0),
+            ("如果想改用 WiFi，按 W（" + ("可用" if has_wifi else "未检测到无线网卡") + "）", tui.C_DIM),
+        ]
+        for text, pair in lines:
+            if row >= bottom:
+                break
+            ui.put(row, 3, tui.truncate(text, max(8, w - 6)), ui.color(pair))
+            row += 1
+        ui.refresh()
+        key = ui.wait_key(100)
+        if key is None:
+            continue
+        if key in ("\n", "\r", curses_key_enter()):
+            return "wired"
+        if key in ("w", "W"):
+            return "wireless" if has_wifi else "wired"
+        if key in ("s", "S", "\x1b"):
+            return "skip"
+
+
+def curses_key_enter() -> int:
+    import curses
+    return curses.KEY_ENTER
+
+
+def _wired_flow(ui: tui.UI, iface: str, has_wifi: bool) -> tuple[str, Optional[NetResult]]:
+    """处理有线连接。返回 ("done", NetResult) 或 ("wifi", None) 或 ("none", NetResult)。"""
+    while True:
+        ui.busy("1/3 网络", "有线连接", f"正在通过 {iface} 获取 IP 地址…")
+        ok, msg = connect_wired(iface)
+        online = ok and is_online()
+        lines = [msg, f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要认证或网线未通外网）'}"]
+        if not ok:
+            lines.insert(0, "有线连接失败")
+        hints = "Enter 继续   R 重试" + ("   W 改用无线" if has_wifi else "") + "   S 跳过网络"
+        key = ui.message("1/3 网络", "有线连接", lines, hints=hints,
+                         tone=tui.C_OK if ok else tui.C_ERR)
+        if key in ("\n", "\r", curses_key_enter()):
+            if ok:
+                return ("done", NetResult("wired", iface=iface, online=online, detail=msg))
+            # 失败状态下按 Enter 等同重试
+        if key in ("r", "R"):
+            continue
+        if key in ("w", "W") and has_wifi:
+            return ("wifi", None)
+        if key in ("s", "S", "\x1b"):
+            return ("none", NetResult("none"))
+
+
+def _wifi_flow(ui: tui.UI, store: Store, iface: str) -> tuple[str, Optional[NetResult]]:
+    """无线流程。返回 ("done", NetResult) / ("wifi", None) 重试 / ("none", NetResult)。"""
+    if not has_nmcli():
+        key = ui.message("1/3 网络", "缺少 NetworkManager",
+                         ["系统中找不到 nmcli，无法管理 WiFi。", "可以跳过网络继续，或重试。"],
+                         hints="R 重试   S 跳过网络", tone=tui.C_ERR)
+        if key in ("r", "R"):
+            return ("wifi", None)
+        return ("none", NetResult("none"))
+
+    selected = 0
+    error_note = ""
+    while True:
+        ui.busy("1/3 网络", "无线网络", f"正在扫描附近的 WiFi（{iface}）…")
+        scanned, scan_err = scan_wifi(iface)
+        saved_map = store.wifi_map()
+        nm_saved = nm_profiles()
+        saved_ssids = set(saved_map.keys()) | nm_saved
+        by_ssid = {n["ssid"]: n for n in scanned}
+
+        entries: list[dict] = []
+        # 已保存的优先（按最近使用时间排序），即使不在扫描结果里也列出来
+        for e in store.wifi_entries():
+            ssid = e["ssid"]
+            s = by_ssid.pop(ssid, None)
+            entries.append({
+                "ssid": ssid,
+                "saved": True,
+                "signal": s["signal"] if s else -1,
+                "security": s["security"] if s else e.get("security", ""),
+                "in_use": bool(s and s["in_use"]),
+                "hidden": bool(e.get("hidden", False)),
+                "psk_known": bool(e.get("psk")),
+            })
+        for ssid in sorted(nm_saved - set(x["ssid"] for x in entries)):
+            s = by_ssid.pop(ssid, None)
+            entries.append({
+                "ssid": ssid,
+                "saved": True,
+                "signal": s["signal"] if s else -1,
+                "security": (s["security"] if s else ""),
+                "in_use": bool(s and s["in_use"]),
+                "hidden": False,
+                "psk_known": False,
+            })
+        # 其余附近网络
+        for s in sorted(by_ssid.values(), key=lambda n: n["signal"], reverse=True):
+            entries.append({
+                "ssid": s["ssid"],
+                "saved": False,
+                "signal": s["signal"],
+                "security": s["security"],
+                "in_use": s["in_use"],
+                "hidden": False,
+                "psk_known": False,
+            })
+
+        items: list[dict] = []
+        for e in entries:
+            sig = "已保存" if e["saved"] else ""
+            if e["signal"] >= 0:
+                bars = signal_bars(e["signal"])
+                label = f"{bars}  {e['ssid']}"
+            else:
+                label = f"▁▁▁▁  {e['ssid']}"
+            sub_parts = []
+            if e["in_use"]:
+                sub_parts.append("● 已连接")
+            if e["security"]:
+                sub_parts.append("加密")
+            else:
+                sub_parts.append("开放")
+            if e["saved"]:
+                sub_parts.append("★已保存")
+            if e["hidden"]:
+                sub_parts.append("隐藏网络")
+            if e["signal"] < 0:
+                sub_parts.append("不在范围内")
+            items.append({"label": label, "tag": "  ".join(sub_parts), "raw": e})
+        items.append({"label": "⌨  手动输入隐藏网络（SSID）", "tag": "", "raw": None, "action": "manual"})
+
+        context: list[tuple[str, int]] = []
+        if error_note:
+            context.append((error_note, tui.C_ERR))
+        if scan_err:
+            context.append((f"扫描提示：{scan_err}", tui.C_WARN))
+        context.append((f"无线网卡：{iface}    附近发现 {len(scanned)} 个网络", tui.C_DIM))
+
+        hints = "↑↓ 选择   Enter 连接   R 重新扫描   M 手动输入   S 跳过网络"
+        action, val = ui.menu("1/3 网络", "选择无线网络", items, hints=hints,
+                              selected=min(selected, len(items) - 1), context=context)
+        if action == "key":
+            key = val
+            if key in ("r", "R"):
+                error_note = ""
+                continue
+            if key in ("m", "M"):
+                selected = len(items) - 1
+                action, val = "select", len(items) - 1
+            elif key in ("s", "S", "\x1b"):
+                return ("none", NetResult("none"))
+            else:
+                continue
+        selected = int(val)
+        item = items[selected]
+        if item.get("action") == "manual":
+            res = _manual_wifi(ui, store, iface)
+            if res is not None:
+                return res
+            continue
+        entry = item["raw"]
+        ssid = entry["ssid"]
+        psk: str | None = None
+        hidden = bool(entry.get("hidden"))
+        if entry["saved"] and entry["psk_known"]:
+            psk = saved_map[ssid].get("psk") or None
+        elif entry["security"]:
+            psk = _ask_password(ui, ssid)
+            if psk is None:
+                continue
+        # 连接
+        while True:
+            ui.busy("1/3 网络", "连接 WiFi", f"正在连接 {ssid} …")
+            ok, msg = connect_wifi(iface, ssid, psk, hidden=hidden)
+            online = ok and is_online()
+            tone = tui.C_OK if ok else tui.C_ERR
+            lines = [f"网络：{ssid}", msg,
+                     f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要网页认证）'}"]
+            key = ui.message("1/3 网络", "连接 WiFi", lines,
+                             hints="Enter 继续   P 重新输入密码   R 重试", tone=tone)
+            if ok and key in ("\n", "\r", curses_key_enter()):
+                store.save_wifi(ssid, psk or "", hidden=hidden,
+                                security=entry.get("security", ""), iface=iface)
+                store.update_state(last_net="wifi", last_ssid=ssid, last_iface=iface)
+                return ("done", NetResult("wifi", iface=iface, ssid=ssid, online=online, detail=msg))
+            if key in ("p", "P"):
+                psk = _ask_password(ui, ssid)
+                if psk is None:
+                    break
+                continue
+            if key in ("r", "R", "\n", "\r", curses_key_enter()):
+                if not ok:
+                    # 失败后 Enter = 重试；若之前没输过密码（已保存网络），这次让用户重新输入
+                    if psk is None and entry.get("security"):
+                        psk = _ask_password(ui, ssid)
+                        if psk is None:
+                            break
+                    continue
+            if key == "\x1b":
+                break
+            break
+        error_note = ""
+        continue
+
+
+def _ask_password(ui: tui.UI, ssid: str) -> str | None:
+    while True:
+        val = ui.input("1/3 网络", "输入 WiFi 密码", f"WiFi：{ssid}", masked=True,
+                       note="请输入该网络的密码（WPA/WPA2/WPA3，一般至少 8 位）。",
+                       hints="Enter 确认   Tab 显示/隐藏   Esc 取消")
+        if val is None:
+            return None
+        if len(val) < 8:
+            ui.message("1/3 网络", "密码太短",
+                       [f"WPA 密码通常至少 8 位（你输入了 {len(val)} 位）。", "按任意键重新输入。"],
+                       tone=tui.C_WARN)
+            continue
+        return val
+
+
+def _manual_wifi(ui: tui.UI, store: Store, iface: str) -> Optional[tuple[str, NetResult]]:
+    ssid = ui.input("1/3 网络", "手动输入隐藏网络", "SSID（区分大小写）",
+                    note="用于不广播 SSID 的网络。", hints="Enter 确认   Esc 返回")
+    if ssid is None:
+        return None
+    psk = _ask_password(ui, ssid)
+    if psk is None:
+        return None
+    while True:
+        ui.busy("1/3 网络", "连接 WiFi", f"正在连接隐藏网络 {ssid} …")
+        ok, msg = connect_wifi(iface, ssid, psk, hidden=True)
+        online = ok and is_online()
+        lines = [f"网络：{ssid}（隐藏）", msg,
+                 f"互联网连通性：{'正常 ✔' if online else '未检测到'}"]
+        key = ui.message("1/3 网络", "连接 WiFi", lines,
+                         hints="Enter 继续   R 重试   Esc 返回列表",
+                         tone=tui.C_OK if ok else tui.C_ERR)
+        if ok and key in ("\n", "\r", curses_key_enter()):
+            store.save_wifi(ssid, psk, hidden=True, security="", iface=iface)
+            store.update_state(last_net="wifi", last_ssid=ssid, last_iface=iface)
+            return ("done", NetResult("wifi", iface=iface, ssid=ssid, online=online, detail=msg))
+        if key in ("\x1b",):
+            return None
+        if key in ("r", "R", "\n", "\r", curses_key_enter()):
+            continue
+        return None
+
+
+def run(ui: tui.UI, store: Store, paths) -> NetResult:
+    """网络向导总入口。"""
+    while True:
+        ifaces = classify_interfaces()
+        wired_up = [w for w in ifaces["wired"] if w["carrier"]]
+        wifi_names = [w["name"] for w in ifaces["wireless"]]
+
+        if wired_up:
+            iface = wired_up[0]["name"]
+            choice = _wired_countdown(ui, iface, bool(wifi_names))
+            if choice == "skip":
+                return NetResult("none")
+            if choice == "wireless" and wifi_names:
+                action, res = _wifi_flow(ui, store, wifi_names[0])
+                if res is not None:
+                    return res
+                continue
+            action, res = _wired_flow(ui, iface, bool(wifi_names))
+            if res is not None:
+                return res
+            if action == "wifi" and wifi_names:
+                action2, res2 = _wifi_flow(ui, store, wifi_names[0])
+                if res2 is not None:
+                    return res2
+            continue
+
+        if wifi_names:
+            action, res = _wifi_flow(ui, store, wifi_names[0])
+            if res is not None:
+                return res
+            continue
+
+        key = ui.message("1/3 网络", "未检测到可用网络",
+                         ["没有发现已插线的有线网卡，也没有找到无线网卡。",
+                          "可以重新检测，或跳过网络继续（首次准备 macOS 安装镜像时需要联网）。"],
+                         hints="R 重新检测   S 跳过网络继续", tone=tui.C_WARN)
+        if key in ("s", "S", "\x1b"):
+            return NetResult("none")

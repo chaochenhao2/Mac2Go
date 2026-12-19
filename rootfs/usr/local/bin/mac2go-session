@@ -1,0 +1,21 @@
+#!/bin/bash
+# Mac2Go 图形会话：tty1 上以 liveuser 启动 sway（Wayland），由 /etc/profile.d/mac2go-tty1.sh 调用。
+# sway 结束时（例如用户在向导里退出，或虚拟机窗口关闭后 vm-start 触发 swaymsg exit），
+# 回到 tty1 的登录 shell。
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=sway
+# 没有 GPU 驱动 / 在 QEMU 里测试时允许 Mesa llvmpipe 软件渲染
+export WLR_RENDERER_ALLOW_SOFTWARE=1
+export SWAY_UNSUPPORTED_GPU=true
+
+log=/tmp/mac2go-session.log
+sway --config /etc/mac2go/sway.conf >"$log" 2>&1
+status=$?
+export MAC2GO_SESSION_DONE=1
+if [ "$status" -ne 0 ]; then
+    echo
+    echo "图形会话异常退出（状态码 $status），日志最后 20 行："
+    tail -n 20 "$log" 2>/dev/null || true
+    echo
+fi
+exec bash --login

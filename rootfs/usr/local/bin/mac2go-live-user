@@ -1,0 +1,20 @@
+#!/bin/bash
+# 创建无密码的 liveuser（图形会话用户）并配置 sudo 与设备组
+set -euo pipefail
+GROUPS="wheel,video,input,render,audio,kvm"
+if ! id liveuser >/dev/null 2>&1; then
+    useradd --create-home --user-group --groups "$GROUPS" --shell /bin/bash liveuser
+fi
+passwd --delete liveuser >/dev/null 2>&1 || true
+usermod -a -G "$GROUPS" liveuser 2>/dev/null || true
+
+mkdir -p /etc/sudoers.d
+cat > /etc/sudoers.d/10-mac2go <<'EOF'
+liveuser ALL=(ALL) NOPASSWD: ALL
+EOF
+chmod 440 /etc/sudoers.d/10-mac2go
+
+if [ -d /var/lib/mac2go ]; then
+    chown -R liveuser:liveuser /var/lib/mac2go 2>/dev/null || true
+fi
+exit 0

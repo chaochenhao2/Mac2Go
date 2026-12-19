@@ -1,0 +1,71 @@
+# Mac2Go — 让任何电脑跑上 macOS
+
+一个可随身携带的 Linux-To-Go 系统（刷进 U 盘到处插）：开机自动加载驱动、配置网络、检测 GPU，自动判断用 **GPU 直通（VFIO）** 还是 **Reims vGPU（Metal → Vulkan 转译）**，然后全屏启动带显卡加速的 macOS 虚拟机。
+
+- 虚拟机里按 **`Ctrl + Win + Alt + Shift`** 随时切回 Linux 终端（tty2），再按一次切回 macOS。
+- WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在 Linux 启动分区里，换电脑也能带着走。
+- 全程不依赖 WSL。
+
+> 说明：本项目只是把开源上游（[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)、Arch Linux 等）组装成一个开箱即用的随身系统。macOS 的 EULA 不允许在非 Apple 硬件上运行，本项目仅供技术研究与学习；macOS 安装介质由 Apple 官方服务器下载，本项目不分发任何 Apple 二进制。
+
+## 启动流程
+
+```
+上电
+ └─ systemd-boot / UEFI 启动 Linux（Arch 内核 7.3.x + 全量驱动/固件，按设备 modalias 由 udev 懒加载）
+     ├─ mac2go-hotkeyd      （root）抢占所有物理键盘做全局热键：Ctrl+Win+Alt+Shift 切 VT
+     ├─ mac2go-data.service 挂载持久分区（LABEL=MAC2GO_DATA）到 /var/lib/mac2go
+     └─ tty1 自动登录 liveuser → sway（最小 Wayland 图形栈）
+         └─ foot 全屏终端：`mac2go tui`
+             1. 网络向导
+                - 检测网卡；有线已插线 → 倒计时 10 秒自动用有线（DHCP），可按 W 改用无线
+                - 否则进入无线流程：扫描附近 WiFi，列表置顶显示"已保存"网络
+                - 选网 / 输密码 / 手动输入隐藏网络 → 连接 → 写入持久化 wifi.json
+             2. 硬件检测
+                - 列出 GPU / IOMMU 状态
+                - 有可直通的 AMD 独显 → 直通模式；否则 → Reims vGPU 模式
+             3. 准备虚拟机
+                - reims-ctl 首次会自动向 Apple 下载 macOS 恢复镜像并生成 OpenCore 镜像
+                - 按本机 CPU/内存/分辨率自动设置 vCPU、内存、无边框全屏分辨率
+             4. 启动
+                - swaymsg 把 QEMU 窗口铺满全屏（无边框霸屏）
+                - 虚拟机退出后自动退回 Linux 终端
+```
+
+## 目录结构
+
+```
+src/launcher/         Python 启动器（curses TUI：网络向导 / 硬件检测 / 虚拟机编排）
+src/hotkeyd/          全局热键守护进程（evdev + uinput，切 VT）
+rootfs/               叠加到目标 Linux 根文件系统的文件（sway 配置、systemd 单元、脚本）
+scripts/              构建脚本（在 Linux 构建机里运行）
+tools/                宿主机侧辅助脚本（无 WSL：用 QEMU 驱动构建机）
+docs/                 架构与构建说明
+```
+
+## 热键与终端
+
+| 场景 | 操作 |
+|---|---|
+| macOS 全屏中切回 Linux 终端 | `Ctrl + Win + Alt + Shift`（tty1 → tty2） |
+| 从 Linux 终端回到 macOS | 再按一次热键，或在 tty2 执行 `mac2go back` |
+| 强制关闭虚拟机 | tty2 执行 `mac2go stop` |
+| 查看虚拟机状态 | tty2 执行 `mac2go status` |
+
+## 构建与测试
+
+见 [docs/architecture.md](docs/architecture.md) 与 [AGENTS.md](AGENTS.md)。当前阶段：
+
+1. [ ] 下载依赖：`reims-vgpu` Linux 预编译包（254 MB）+ Arch Linux 构建机 ISO
+2. [ ] 在 QEMU（WHPX，无 WSL）里启动 Arch 构建机
+3. [ ] 用 pacstrap 构建最小根文件系统（内核/全量固件与模块/mesa/Vulkan/sway/NetworkManager/音频）
+4. [ ] 安装 reims-vgpu 二进制与 guest kexts，写入 `rootfs/` 叠加层
+5. [ ] 生成可引导磁盘镜像（ESP + ext4 根分区，systemd-boot）
+6. [ ] QEMU 冒烟测试：启动 → 向导 → 网络 → 硬件检测 → 启动虚拟机
+7. [ ] 真机（Ryzen 7 H 255 + Radeon 780M）U 盘启动实测（由用户执行）
+
+## 已知限制
+
+- **磁盘空间**：本机 C 盘剩 ~11 GB、D 盘剩 ~17 GB。构建最小系统镜像够用；但安装完整 macOS 需要 30–40 GB，建议用 U 盘/移动硬盘作为目标盘。
+- **直通分支**：只有存在可隔离的 AMD 独显（且宿主机有另一块显示 GPU）才会启用；本机只有 Radeon 780M 核显，走 Reims vGPU。直通分支代码已预留，但未在独显机器上实测。
+- **Reims vGPU 仍是 Beta**：不同显卡/驱动下稳定性有差异，失败时可回退 `vmware-svga`（无 GPU 加速）排查。

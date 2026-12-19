@@ -1,0 +1,12 @@
+[Unit]
+Description=Mac2Go: create liveuser with sudo and device groups
+After=mac2go-data.service
+Before=systemd-user-sessions.service getty@tty1.service getty@tty2.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/mac2go-live-user
+
+[Install]
+WantedBy=multi-user.target
