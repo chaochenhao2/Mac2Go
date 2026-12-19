@@ -1,52 +1,73 @@
 #!/bin/bash
-# Mac2Go 存储布局：
-#   /var/lib/mac2go          持久数据根（整盘镜像在 root ext4；live 场景从 LABEL=MAC2GO_DATA 挂载）
-#   /var/lib/mac2go/shared   共享 exFAT 分区（LABEL=MAC2GO_SHARE）：
-#                            macOS 虚拟磁盘、恢复镜像、用户的普通文件都放这里；
-#                            Windows / macOS 插上移动硬盘可直接读写这个分区。
-# 首次在大容量移动硬盘启动时（10G 基础镜像 dd 到更大盘后），若启动盘末尾有 >=2GiB
-# 未分配空间，会自动创建 exFAT 分区并挂载；小盘/测试镜像则跳过（退化到根分区）。
+# Mac2Go storage layout:
+#   /var/lib/mac2go           persistent data root (image: root ext4; live: LABEL=MAC2GO_DATA)
+#   /var/lib/mac2go/shared    shared exFAT partition (LABEL=MAC2GO_SHARE):
+#                             macOS VM disk, recovery image and user's normal files live here;
+#                             Windows / macOS can read/write this partition directly.
+# On first boot from a disk larger than the 10G base image, unallocated tail space (>=2GiB)
+# is turned into an exFAT partition automatically. Small disks fall back to the root partition.
 set -u
 DIR=/var/lib/mac2go
 SHARE="$DIR/shared"
 mkdir -p "$DIR" "$SHARE" /run/mac2go
 
-# ---- 1. 数据根目录 ----
+# ---- 1. data root ----
 root_fs=$(findmnt -n -o FSTYPE / 2>/dev/null || true)
 case "$root_fs" in
     ext2|ext3|ext4|xfs|btrfs|f2fs|ntfs3)
-        echo "mac2go-data: 根分区可写（$root_fs），使用 $DIR"
+        echo "mac2go-data: root is writable ($root_fs), using $DIR"
         ;;
     *)
         dev=$(blkid -L MAC2GO_DATA 2>/dev/null || true)
         if [ -n "$dev" ] && ! mountpoint -q "$DIR"; then
             if mount -o rw,noatime "$dev" "$DIR"; then
-                echo "mac2go-data: 已挂载持久分区 $dev -> $DIR"
+                echo "mac2go-data: mounted persistent partition $dev -> $DIR"
             else
-                echo "mac2go-data: 挂载 $dev 失败，使用临时目录" >&2
+                echo "mac2go-data: failed to mount $dev, using ephemeral overlay" >&2
                 touch /run/mac2go/ephemeral
             fi
         elif [ -z "$dev" ]; then
-            echo "mac2go-data: 未找到 LABEL=MAC2GO_DATA 分区，本次使用临时层"
+            echo "mac2go-data: no LABEL=MAC2GO_DATA partition, using ephemeral overlay"
             touch /run/mac2go/ephemeral
         fi
         ;;
 esac
 
-# ---- 2. 共享 exFAT 分区 ----
+# ---- 2. shared exFAT partition ----
 mount_share() {
     dev="$1"
     if mountpoint -q "$SHARE"; then
         echo "$dev" > /run/mac2go/share-dev
         return 0
     fi
-    mount -o rw,noatime,uid=1000,gid=1000,umask=022 "$dev" "$SHARE" 2>/dev/null || \
-    mount -o rw,noatime "$dev" "$SHARE" 2>/dev/null || return 1
-    mkdir -p "$SHARE/Mac2Go/macos" "$SHARE/Mac2Go/data" 2>/dev/null || true
-    touch "$SHARE/.mac2go-ready" 2>/dev/null || true
-    echo "$dev" > /run/mac2go/share-dev
-    echo "mac2go-data: 共享分区 $dev -> $SHARE"
-    return 0
+    if mount -o rw,noatime,uid=1000,gid=1000,umask=022 "$dev" "$SHARE" 2>/dev/null || \
+       mount -o rw,noatime "$dev" "$SHARE" 2>/dev/null; then
+        mkdir -p "$SHARE/Mac2Go/macos" "$SHARE/Mac2Go/data" 2>/dev/null || true
+        touch "$SHARE/.mac2go-ready" 2>/dev/null || true
+        echo "$dev" > /run/mac2go/share-dev
+        echo "mac2go-data: shared partition $dev mounted at $SHARE"
+        return 0
+    fi
+    echo "mac2go-data: failed to mount shared partition $dev" >&2
+    return 1
+}
+
+format_exfat() {
+    dev="$1"
+    command -v mkfs.exfat >/dev/null 2>&1 || { echo "mac2go-data: mkfs.exfat missing"; return 1; }
+    if mkfs.exfat -L MAC2GO_SHARE "$dev" >/dev/null 2>&1; then
+        return 0
+    fi
+    if mkfs.exfat -n MAC2GO_SHARE "$dev" >/dev/null 2>&1; then
+        return 0
+    fi
+    echo "mac2go-data: mkfs.exfat failed on $dev" >&2
+    return 1
+}
+
+find_share_part() {
+    # 按 PARTLABEL / 分区名 MA2GO_SHARE 查找（未格式化也可能存在）
+    lsblk -lnp -o NAME,PARTLABEL "$1" 2>/dev/null | awk '$2=="MAC2GO_SHARE"{print $1; exit}'
 }
 
 dev=$(blkid -L MAC2GO_SHARE 2>/dev/null || true)
@@ -60,30 +81,52 @@ if [ -z "$dev" ]; then
         fi
     fi
     if [ -n "$DISK" ]; then
-        # dd 到更大硬盘后备份 GPT 还在原镜像末尾，先把它挪到盘尾
+        # dd to a bigger disk leaves the backup GPT at the old 10G end; move it first
         command -v sgdisk >/dev/null 2>&1 && sgdisk -e "$DISK" >/dev/null 2>&1 || true
-        LAST_END=$(parted -s -m "$DISK" unit MiB print 2>/dev/null | awk -F: '/^[0-9]+:/{gsub(/MiB| /,"",$3); e=$3} END{printf "%.0f", e}')
-        TOTAL=$(blockdev --getsize64 "$DISK" 2>/dev/null | awk '{printf "%.0f", $1/1048576}')
-        if [ -n "$LAST_END" ] && [ -n "$TOTAL" ] && [ $((TOTAL - LAST_END)) -ge 2048 ]; then
-            START=$((LAST_END + 1))
-            echo "mac2go-data: 在 $DISK 末尾创建 exFAT 共享分区（${START}MiB..100%）"
-            if parted -s -a optimal "$DISK" mkpart MAC2GO_SHARE exfat "${START}MiB" 100%; then
-                partprobe "$DISK" 2>/dev/null || true
-                udevadm settle 2>/dev/null || sleep 1
-                NEWDEV=$(lsblk -lnp -o NAME "$DISK" 2>/dev/null | tail -n1)
-                if [ -b "$NEWDEV" ] && command -v mkfs.exfat >/dev/null 2>&1; then
-                    mkfs.exfat -L MAC2GO_SHARE "$NEWDEV" >/dev/null 2>&1 || \
-                    mkfs.exfat -n MAC2GO_SHARE "$NEWDEV" >/dev/null 2>&1 || true
-                    dev=$(blkid -L MAC2GO_SHARE 2>/dev/null || true)
+
+        # 已有叫 MAC2GO_SHARE 的分区（可能是上次建了分区但没格式化/没挂上）
+        dev=$(find_share_part "$DISK" || true)
+
+        if [ -z "$dev" ]; then
+            LAST_END=$(parted -s "$DISK" unit MiB print 2>/dev/null | awk '/^[[:space:]]*[0-9]+[[:space:]]/{gsub(/MiB/,"",$3); e=$3} END{printf "%.0f", e}')
+            TOTAL=$(blockdev --getsize64 "$DISK" 2>/dev/null | awk '{printf "%.0f", $1/1048576}')
+            echo "mac2go-data: disk=$DISK last_end=${LAST_END:-?}MiB total=${TOTAL:-?}MiB"
+            if [ -n "$LAST_END" ] && [ -n "$TOTAL" ] && [ $((TOTAL - LAST_END)) -ge 2048 ]; then
+                START=$((LAST_END + 1))
+                echo "mac2go-data: creating exFAT partition on $DISK (${START}MiB..100%)"
+                if parted -s -a optimal "$DISK" mkpart MAC2GO_SHARE exfat "${START}MiB" 100%; then
+                    partprobe "$DISK" 2>/dev/null || true
+                    udevadm settle --timeout=5 2>/dev/null || sleep 1
+                    # 等内核创建新分区节点（最多 5 秒）
+                    for _ in 1 2 3 4 5; do
+                        dev=$(find_share_part "$DISK" || true)
+                        [ -n "$dev" ] && [ -b "$dev" ] && break
+                        partx -u "$DISK" >/dev/null 2>&1 || true
+                        sleep 1
+                    done
                 fi
+            fi
+        fi
+
+        if [ -n "$dev" ] && [ -b "$dev" ]; then
+            # 没有文件系统就先格式化
+            fstype=$(blkid -o value -s TYPE "$dev" 2>/dev/null || true)
+            if [ "$fstype" != "exfat" ]; then
+                format_exfat "$dev" || true
+            fi
+            # 有文件系统但没标签（例如手动格式化了），补上标签，便于下次按 label 查找
+            label=$(blkid -o value -s LABEL "$dev" 2>/dev/null || true)
+            if [ -n "$fstype" ] && [ "$label" != "MAC2GO_SHARE" ]; then
+                command -v exfatlabel >/dev/null 2>&1 && exfatlabel "$dev" MAC2GO_SHARE >/dev/null 2>&1 || true
             fi
         fi
     fi
 fi
-if [ -n "$dev" ]; then
-    mount_share "$dev" || echo "mac2go-data: 挂载共享分区 $dev 失败" >&2
+
+if [ -n "$dev" ] && [ -b "$dev" ]; then
+    mount_share "$dev" || true
 else
-    echo "mac2go-data: 未发现共享 exFAT 分区（小盘/测试镜像继续使用根分区）"
+    echo "mac2go-data: no shared exFAT partition (small disk / test image), using root partition"
 fi
 
 if id liveuser >/dev/null 2>&1; then

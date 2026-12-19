@@ -240,11 +240,14 @@ def main() -> int:
             while script_idx < len(scripted) and elapsed >= scripted[script_idx][0]:
                 _, k = scripted[script_idx]
                 print(f"\n[test] {elapsed:5.1f}s 发送按键: {k}")
-                if k.startswith("text="):
+
+                def type_text(s: str) -> None:
                     # 逐字符输入文本（小写字母/数字/空格/常见符号）
                     qmap = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", "_": "shift+minus",
-                            "=": "equal", ":": "shift+semicolon"}
-                    for ch in k[5:]:
+                            "=": "equal", ":": "shift+semicolon", ";": "semicolon", ",": "comma",
+                            "'": "apostrophe", "$": "shift+4", "(": "shift+9", ")": "shift+0",
+                            "|": "shift+backslash"}
+                    for ch in s:
                         code = qmap.get(ch, ch)
                         if "+" in code:
                             qmp.cmd("send-key", {"keys": [{"type": "qcode", "data": p} for p in code.split("+")],
@@ -252,6 +255,13 @@ def main() -> int:
                         else:
                             qmp.cmd("send-key", {"keys": [{"type": "qcode", "data": code}], "hold-time": 30})
                         time.sleep(0.05)
+
+                if k.startswith("text="):
+                    type_text(k[5:])
+                elif k.startswith("cmd="):
+                    type_text(k[4:])
+                    time.sleep(0.25)
+                    qmp.send_keys(["ret"])
                 elif "+" in k:
                     # 组合键：如 ctrl+alt+shift+meta_l，同时按下
                     qmp.cmd("send-key", {"keys": [{"type": "qcode", "data": p} for p in k.split("+")],
