@@ -91,6 +91,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - `paths.py`：共享分区存在时 `settings_dir=shared/Mac2Go/config`，`wifi_json`/`state_json` 放这里；`store.py` 的 chmod 捕获 exFAT 不支持的 OSError
   - 新增 `tools/flash_usb.py`（Windows，管理员）：增量模式要求目标盘 p1/p2 起止扇区与镜像一致；4MiB 读盘、1MiB 对比只写变化块；GPT 用镜像 p1/p2 项替换（同步新 PARTUUID 以匹配 root=PARTUUID）并保留额外分区（主 GPT 丢 p3 项时从盘尾备份 GPT 找回），备份 GPT 同步更新；p3 数据区完全不碰；布局不一致时必须 `--full` 才整盘重写（会抹掉共享分区）
   - 使用：`python tools/flash_usb.py --disk 1 --image out/mac2go.img --log ... --progress ...`（需提权锁定并卸载目标盘卷）
+  - 首次实测（2026-12-19）：扫描 10238MB、写入 4461MB（省 56.4%），用时 385s；此前整盘写已把 U 盘主/备份 GPT 的 p3 项都覆盖，工具日志「保留的额外分区：无」，所以这次启动仍会重建格式化 p3（需最后一次重下 recovery + 重输 WiFi）；之后 p3 存在 GPT 里，增量写会保留分区与数据
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
