@@ -39,6 +39,7 @@ FSCTL_LOCK_VOLUME = 0x00090018
 FSCTL_UNLOCK_VOLUME = 0x0009001C
 FSCTL_DISMOUNT_VOLUME = 0x00090020
 IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS = 0x00560000
+IOCTL_DISK_GET_LENGTH_INFO = 0x0007405C
 
 
 class DISK_EXTENT(ctypes.Structure):
@@ -182,7 +183,9 @@ class Disk:
             raise RuntimeError(f"打开 {self.dev} 失败 err={err}（需要管理员权限）")
         self.h = h
         size = ctypes.c_longlong(0)
-        if not k.GetFileSizeEx(h, ctypes.byref(size)):
+        ret = wt.DWORD(0)
+        if not k.DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, None, 0,
+                                 ctypes.byref(size), ctypes.sizeof(size), ctypes.byref(ret), None):
             self.close()
             raise RuntimeError(f"获取磁盘大小失败 err={ctypes.get_last_error()}")
         self.size = size.value
