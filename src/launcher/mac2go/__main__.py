@@ -76,11 +76,11 @@ def cmd_status() -> int:
 
 def cmd_logs() -> int:
     paths = Paths()
-    for name in ("vm-start.log",):
+    for name in ("tui.log", "vm-start.log", "last-error.txt", "vm-start-crash.log", "tui-crash.log"):
         p = paths.logs_dir / name
-        if p.exists():
+        if p.exists() and p.stat().st_size > 0:
             print(f"===== {p} =====")
-            print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-60:]))
+            print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]))
     p = Path("/tmp/mac2go-session.log")
     if p.exists():
         print(f"===== {p} =====")
@@ -112,16 +112,41 @@ def cmd_doctor() -> int:
     return 0 if ok_all else 1
 
 
-def _log_tui_exception() -> None:
+def _log_crash(filename: str = "tui-crash.log") -> None:
     import traceback
     try:
         d = Paths().logs_dir
         d.mkdir(parents=True, exist_ok=True)
-        with open(d / "tui-crash.log", "a", encoding="utf-8") as f:
+        with open(d / filename, "a", encoding="utf-8") as f:
             f.write(f"\n==== {time.strftime('%F %T')} ====\n")
             traceback.print_exc(file=f)
     except Exception:
         pass
+
+
+def _log_tui_exception() -> None:
+    _log_crash("tui-crash.log")
+
+
+def _run_vm_start() -> int:
+    try:
+        return vmm.vm_start_main()
+    except Exception:
+        import traceback
+        _log_crash("vm-start-crash.log")
+        try:
+            vmm._write_last_error(Paths(), [
+                "vm-start crashed before starting the VM.",
+                traceback.format_exc().strip().splitlines()[-1],
+                "Details: /var/lib/mac2go/logs/vm-start-crash.log",
+            ])
+        except Exception:
+            pass
+        try:
+            vmm._close_sway()
+        except Exception:
+            pass
+        return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     if cmd == "vm-start":
-        return vmm.vm_start_main()
+        return _run_vm_start()
     if cmd == "back":
         return cmd_back()
     if cmd == "eject":

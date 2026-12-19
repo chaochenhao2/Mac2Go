@@ -25,6 +25,14 @@
 - 没有共享分区（小盘 / 10G 测试镜像）时自动退化到旧的根分区路径 `/var/lib/mac2go/vms/mac`。
 - `vm_start_main`：`reims-vgpu` 启动失败或 VM 在 8s 内退出 → 自动 `set --graphics vmware-svga` 重试一次；都失败写 `logs/last-error.txt`，`mac2go-session` 在 sway 退出后把摘要打印到 tty1。
 
+### 启动/诊断日志（2026-12-19 加固）
+
+- `wizard.py` 在关键节点用 O_SYNC 写 `/var/lib/mac2go/logs/tui.log`（ensure_vm 成功、「准备启动」页按键、spawn_vm 调用）
+- 「准备启动」页按 Enter 后由 `spawn_vm` 执行 `swaymsg exec /usr/local/bin/mac2go-vm-run`；该 shell 包装脚本先写日志、设置 `DBUS_SESSION_BUS_ADDRESS`、再 `exec python3 -m mac2go vm-start`，stdout/stderr 全部追加到 `/var/lib/mac2go/logs/vm-start.log`
+- `vm-start` 未捕获异常写 `vm-start-crash.log` + `last-error.txt` 并退出 sway；`_log_line`/`_write_last_error` 都同步落盘
+- `_vm_state` 解析 `reims-ctl show` 的 `state` 字段（`running (pid N)` / `paused` 视为运行中）
+- 启动失败时 `last-error.txt` 附带 KVM / udmabuf / `reims-ctl gpus` 摘要；`mac2go logs` 显示 tui.log、vm-start.log、last-error.txt 与崩溃日志
+
 启动链：
 
 1. UEFI → systemd-boot → `vmlinuz-linux`（Arch 7.3.x）+ `initramfs-linux.img`（含 USB/NVMe/SATA/文件系统驱动，不带 autodetect，便于到处插）

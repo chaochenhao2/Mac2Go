@@ -152,6 +152,21 @@ def _vm_state_lines(state: vmm.VmState, paths: Paths) -> list[tuple[str, int]]:
     return lines
 
 
+def _tui_log(paths: Paths, msg: str) -> None:
+    """向导关键节点日志（同步写），排查“怎么回到 shell 了”这类问题用。"""
+    try:
+        import os as _os
+        line = f"{time.strftime('%F %T')} {msg}\n".encode("utf-8", errors="replace")
+        fd = _os.open(str(paths.logs_dir / "tui.log"),
+                      _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND | getattr(_os, "O_SYNC", 0), 0o644)
+        try:
+            _os.write(fd, line)
+        finally:
+            _os.close(fd)
+    except OSError:
+        pass
+
+
 def _quit(ui: tui.UI) -> None:
     """退出 TUI：关闭 foot 后让 sway 也退出，回到 tty 登录 shell。"""
     if os.environ.get("SWAYSOCK") and shutil.which("swaymsg"):
@@ -205,6 +220,7 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
         while True:
             ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
             if ok:
+                _tui_log(paths, "ensure_vm 成功")
                 break
             key = ui.info_page("3/3 虚拟机", "准备 macOS 虚拟机失败", [
                 ("准备 macOS 虚拟机失败：", tui.C_ERR),
@@ -243,14 +259,18 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
         ]
         if vm_state.kind in ("fresh", "installer"):
             lines.append(("  · 首次/安装阶段：在恢复界面用磁盘工具抹掉磁盘，再重装 macOS；装完在终端执行 reims-ctl eject mac", tui.C_DIM))
+        _tui_log(paths, f"显示「准备启动」页（mode={mode}, vm_state={vm_state.kind}）")
         key = ui.info_page("3/3 虚拟机", "准备启动", lines,
                            hints="Enter 立即启动   Q 退出到终端")
+        _tui_log(paths, f"「准备启动」页按键: {key!r}")
         if key in ("q", "Q", "\x1b"):
+            _tui_log(paths, "用户选择退出到终端（Q/Esc）")
             _quit(ui)
             return
 
         ui.busy("3/3 虚拟机", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
         vmm.spawn_vm(paths)
+        _tui_log(paths, "spawn_vm 已调用，等待 vm-run 接管")
         time.sleep(0.6)
         # _main 返回后 curses 结束 → foot 关闭 → 只剩 QEMU 无边框窗口铺满屏幕
     except KeyboardInterrupt:

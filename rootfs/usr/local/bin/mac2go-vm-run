@@ -1,0 +1,15 @@
+#!/bin/sh
+# 由 swaymsg exec 启动 vm-start 的包装脚本：在 Python 还没启动前就记录日志，
+# 并把 stdout/stderr 全部落盘，避免失败时没有任何线索。
+LOG=/var/lib/mac2go/logs/vm-start.log
+mkdir -p /var/lib/mac2go/logs 2>/dev/null || true
+{
+    echo "=== wrapper $(date '+%F %T') uid=$(id -u) wayland=${WAYLAND_DISPLAY:-} sway=${SWAYSOCK:-} ==="
+} >> "$LOG" 2>/dev/null || true
+exec >>"$LOG" 2>&1
+uid=$(id -u)
+if [ -S "/run/user/$uid/bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus"
+fi
+export PYTHONPATH="/usr/local/lib/mac2go${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python3 -u -m mac2go vm-start

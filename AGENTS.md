@@ -73,6 +73,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - `vm_start_main`：`reims-vgpu` 启动失败或 VM 8s 内退出 → 自动 `reims-ctl set --graphics vmware-svga` 重试一次；都失败写 `logs/last-error.txt`，`mac2go-session` 在 sway 退出后把错误摘要打印到 tty1
   - 验证：`qemu-img convert -S 4M out/mac2go.img ext-test.qcow2 && qemu-img resize ext-test.qcow2 24G` 模拟大移动硬盘，首次启动自动建分区+格式化+挂载成功，二次启动按卷标自动挂载；10G 小盘回归正常（截图 `out/test/ext-second-boot.png`、`out/test/small-disk-boot.png`）
   - 踩坑：Windows 用 Python `write_text` 改 `rootfs/` 脚本会写成 CRLF，导致 `/usr/local/bin/*` shebang 失效（systemd status=203/EXEC），改完必须确保 rootfs 脚本 LF
+- [x] U 盘真机首测（2026-12-19，29G hp x796w，Ryzen 7 H 255 + 780M）：
+  - UEFI 引导、TUI、WiFi 向导、硬件检测、共享 exFAT 分区（`MAC2GOSHARE`）自动创建+挂载、下载 recovery (960MB) 与转换 installer.img (2.5GB)、OpenCore 构建全部成功；VM 目录确实落在共享分区 `/var/lib/mac2go/shared/Mac2Go/macos`
+  - 问题：点「准备启动」后没有日志就退回 tty1 shell；且随后 `reboot` 卡住、强制断电导致 ext4 journal recovery。已从 U 盘只读解析日志确认 logs 目录为空（vm-start 可能根本没写日志/日志因断电丢失）
+  - 加固：新增 `/usr/local/bin/mac2go-vm-run` 包装脚本（先日志、设 dbus、exec vm-start）、`tui.log` 记录「准备启动」按键与 spawn、所有日志 O_SYNC、vm-start 异常落盘、失败附 KVM/udmabuf/gpus 诊断、`_vm_state` 按 `reims-ctl show` 的 state 字段判断
+  - 待办：用新镜像重写 U 盘再测；注意 10G raw 写入只覆盖前 10G，p3 exFAT 数据仍在但新 root 丢了 vms.toml 会重新创建 VM（需重新下载恢复镜像）
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）

@@ -307,27 +307,48 @@ def read_launch() -> dict:
 
 
 def spawn_vm(paths) -> None:
-    """从 TUI 里把虚拟机启动交给 sway 会话（独立于 foot 进程）。"""
+    """从 TUI 里把虚拟机启动交给 sway 会话（独立于 foot 进程）。
+
+    用独立的包装脚本 /usr/local/bin/mac2go-vm-run：它先写日志、设置 user dbus 环境，
+    再 exec python 的 vm-start；即使 python 启动前就失败也能在日志里看到痕迹。
+    """
+    runner = "/usr/local/bin/mac2go-vm-run"
     sway_sock = os.environ.get("SWAYSOCK")
     if sway_sock and shutil.which("swaymsg"):
-        # 尽量把 user dbus 地址传给 sway 的子进程，让 reims-ctl 能把 QEMU 放进 systemd 用户 scope
-        bus = f"/run/user/{os.getuid()}/bus"
-        cmd = "/usr/local/bin/mac2go vm-start"
-        if os.path.exists(bus):
-            cmd = f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus} {cmd}"
-        rc, out = run_cmd(["swaymsg", "exec", cmd], timeout=10)
+        rc, out = run_cmd(["swaymsg", "exec", runner], timeout=10)
         if rc == 0:
             return
+        _log_line(paths, f"swaymsg exec {runner} 失败: rc={rc} out={out!r}; 改用 Popen")
     # 没有 sway（调试场景）直接后台起
-    subprocess.Popen(["/usr/local/bin/mac2go", "vm-start"], start_new_session=True)
+    subprocess.Popen([runner], start_new_session=True)
 
 
 def _log_line(paths, text: str) -> None:
+    """同步追加写日志（O_SYNC），即使很快断电/强制关机也不容易丢。"""
     try:
-        with open(paths.logs_dir / "vm-start.log", "a", encoding="utf-8") as f:
-            f.write(text + "\n")
+        fd = os.open(str(paths.logs_dir / "vm-start.log"),
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_SYNC", 0), 0o644)
+        try:
+            os.write(fd, (text + "\n").encode("utf-8", errors="replace"))
+        finally:
+            os.close(fd)
     except OSError:
         pass
+
+
+def _diag_summary(paths) -> list[str]:
+    """失败时把关键环境信息记下来，方便排查（KVM / udmabuf / GPU）。"""
+    out = [
+        f"/dev/kvm: {'存在' if Path('/dev/kvm').exists() else '不存在'}",
+        f"/dev/udmabuf: {'存在' if Path('/dev/udmabuf').exists() else '不存在'}",
+    ]
+    try:
+        rc, gpus = reimsctl.run_ctl(["gpus"], paths, timeout=20)
+        if gpus:
+            out.append("reims-ctl gpus: " + " | ".join(gpus.splitlines()[-4:]))
+    except Exception:
+        pass
+    return out
 
 
 def _close_sway() -> None:
@@ -336,20 +357,30 @@ def _close_sway() -> None:
 
 
 def _vm_state(paths) -> str:
+    """reims-ctl show 的 state 一行，例如 'running (pid 674)' / 'stopped: ...'。"""
     rc, out = reimsctl.run_ctl(["show", pth.VM_NAME], paths, timeout=20)
     if rc != 0:
         return ""
-    for line in out.splitlines():
-        m = re.match(r"^\s*state\s+(.+?)\s*$", line)
-        if m:
-            return m.group(1).strip().lower()
-    return ""
+    info = _parse_show(out)
+    state = info.get("state", "")
+    if not state:
+        for line in out.splitlines():
+            m = re.match(r"^\s*state\s+(.+?)\s*$", line)
+            if m:
+                state = m.group(1).strip()
+                break
+    return state.lower()
 
 
 def _write_last_error(paths, lines: list[str]) -> None:
     try:
-        (paths.logs_dir / "last-error.txt").write_text(
-            "\n".join(lines) + "\n", encoding="utf-8", errors="replace")
+        text = "\n".join(lines) + "\n"
+        fd = os.open(str(paths.logs_dir / "last-error.txt"),
+                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_SYNC", 0), 0o644)
+        try:
+            os.write(fd, text.encode("utf-8", errors="replace"))
+        finally:
+            os.close(fd)
     except OSError:
         pass
 
@@ -380,7 +411,8 @@ def _run_vm_once(paths, min_alive: float = 8.0) -> tuple[bool, str]:
     while True:
         time.sleep(2)
         state = _vm_state(paths)
-        running = ("running" in state) or ("pid" in state)
+        running = state.startswith(("running", "paused")) or (
+            "(pid " in state and not state.startswith("stopped"))
         if running:
             seen_running = True
             stopped_checks = 0
@@ -435,9 +467,8 @@ def vm_start_main() -> int:
                         "macOS VM failed to start with Reims vGPU, and the vmware-svga fallback also failed.",
                         f"  reims-vgpu: {err}",
                         f"  fallback  : {err2}",
-                        "Nested VM / no real GPU cannot run macOS here.",
                         "Run 'mac2go logs' for details: /var/lib/mac2go/logs/vm-start.log",
-                    ])
+                    ] + _diag_summary(paths))
             else:
                 _log_line(paths, f"切换 vmware-svga 失败: {set_out[-300:]}")
                 _write_last_error(paths, [
@@ -445,7 +476,7 @@ def vm_start_main() -> int:
                     f"  reims-vgpu: {err}",
                     "Switching to vmware-svga fallback failed.",
                     "Run 'mac2go logs' for details: /var/lib/mac2go/logs/vm-start.log",
-                ])
+                ] + _diag_summary(paths))
     _log_line(paths, f"=== vm-start exit code={code} ===")
     _close_sway()
     return code
