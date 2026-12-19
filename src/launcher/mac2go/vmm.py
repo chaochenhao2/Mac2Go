@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from . import paths as pth
@@ -75,10 +76,102 @@ def sizing() -> tuple[int, str]:
     return cpus, mem_str
 
 
-# ---------------------------------------------------------------- 创建 / 设置
+# ---------------------------------------------------------------- 状态检测
+
+@dataclass
+class VmState:
+    kind: str          # installed / installer / importable / orphan / fresh
+    detail: str        # 中文说明
+    allocated_gb: float = 0.0
+    disk: str = ""
+    installer: str = ""
+
+
+def _disk_allocated_gb(path: Path) -> float:
+    """磁盘文件实际占用的空间（稀疏文件看 st_blocks，而不是逻辑大小）。"""
+    try:
+        st = path.stat()
+        blocks = getattr(st, "st_blocks", 0)
+        return (blocks * 512) / (1024 ** 3) if blocks else 0.0
+    except OSError:
+        return 0.0
+
+
+def _parse_show(out: str) -> dict:
+    info: dict[str, str] = {}
+    for line in out.splitlines():
+        m = re.match(r"^\s+([a-z][a-z0-9_ -]*?)\s{2,}(.+?)\s*$", line)
+        if m:
+            info[m.group(1).strip()] = m.group(2).strip()
+    return info
+
+
+def inspect_vm(paths) -> VmState:
+    """检查启动分区（/var/lib/mac2go）上的 macOS 虚拟机状态。
+
+    已装好 / 已有现成磁盘 → 直接由 OpenCore 启动，不下载 recovery、不重建；
+    完全没有 → fresh，需要下载恢复镜像、创建 OpenCore 与虚拟磁盘并进入安装流程。
+    """
+    disk_default = paths.vm_dir / "disk.qcow2"
+
+    if reimsctl.vm_exists(paths, pth.VM_NAME):
+        rc, out = reimsctl.run_ctl(["show", pth.VM_NAME], paths, timeout=30)
+        info = _parse_show(out) if rc == 0 else {}
+        installer = info.get("installer", "")
+        has_installer = bool(installer) and installer.lower() not in ("none", "-", "(none)", "")
+        disk_field = info.get("disk", "disk.qcow2")
+        disk_name = disk_field.split()[0] if disk_field else "disk.qcow2"
+        disk_path = paths.vm_dir / disk_name
+        alloc = _disk_allocated_gb(disk_path)
+        if has_installer:
+            return VmState(
+                "installer",
+                f"检测到恢复安装镜像（{installer}）：直接启动进入 macOS 安装界面",
+                alloc, str(disk_path), installer,
+            )
+        return VmState(
+            "installed",
+            f"检测到启动分区上已安装的 macOS 磁盘（已用约 {alloc:.1f} GB）：直接用 OpenCore 启动，不下载、不重建",
+            alloc, str(disk_path),
+        )
+
+    # 不在 reims-ctl 注册表里，但启动分区上已经有磁盘文件：尝试就地导入
+    if disk_default.exists():
+        alloc = _disk_allocated_gb(disk_default)
+        if alloc >= 3.0:
+            return VmState(
+                "importable",
+                f"发现启动分区上的现成 macOS 磁盘（已用约 {alloc:.1f} GB）：就地导入（不复制）并用 OpenCore 启动",
+                alloc, str(disk_default),
+            )
+        return VmState(
+            "orphan",
+            f"发现未注册的磁盘文件 {disk_default}（仅占用 {alloc:.1f} GB，可能尚未安装系统，且缺少 reims-ctl 记录）",
+            alloc, str(disk_default),
+        )
+
+    return VmState(
+        "fresh",
+        "未检测到 macOS 虚拟磁盘：将向 Apple 下载恢复镜像（约 1 GB）、创建 OpenCore 与虚拟磁盘并进入安装流程",
+        0.0, "",
+    )
+
+
+def _vm_create_args(cpus: int, memory: str, resolution: str, graphics: str) -> list[str]:
+    return [
+        "--cpus", str(cpus),
+        "--memory", memory,
+        "--resolution", resolution,
+        "--borderless", "true",
+        "--gpu", "auto",
+        "--graphics", graphics,
+        "--audio", "true",
+        "--logs", "true",
+    ]
+
 
 def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]:
-    """确保名为 mac 的 VM 存在并应用设置。可能触发首次下载 macOS 恢复镜像（约 1 GB）。"""
+    """按启动分区现状准备虚拟机：已有系统直接启动；没有才下载 recovery 并创建。"""
     step = "3/3 虚拟机"
     ctl = reimsctl.find_ctl()
     if not ctl:
@@ -91,43 +184,58 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
         if line.strip():
             ui.busy(step, "准备 macOS 虚拟机", tui.truncate(line.strip(), max(20, ui.size()[1] - 8)))
 
-    if not reimsctl.vm_exists(paths, pth.VM_NAME):
-        cmd = [
-            "create", pth.VM_NAME,
-            "--dir", str(paths.vm_dir),
-            "--macos", "tahoe",
-            "--cpus", str(cpus),
-            "--memory", memory,
-            "--resolution", resolution,
-            "--borderless", "true",
-            "--gpu", "auto",
-            "--graphics", graphics,
-            "--audio", "true",
-            "--logs", "true",
-        ]
-        ui.busy(step, "准备 macOS 虚拟机", "首次运行：向 Apple 申请 macOS 恢复镜像（约 1 GB）并创建磁盘 / OpenCore…")
+    state = inspect_vm(paths)
+    action = "direct"
+    if state.kind == "orphan":
+        return False, (
+            state.detail + "\n\n"
+            "处理办法（在 tty2 Linux 终端）：\n"
+            "  · 确认这里已有装好的 macOS 磁盘：用 reims-ctl create 手动导入；或\n"
+            f"  · 删除该文件重新首次安装：rm -f {state.disk}\n"
+            "处理完回到向导按 R 重试。"
+        )
+
+    if state.kind == "importable":
+        action = "import"
+        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir),
+               "--disk", state.disk, "--disk-mode", "in-place"]
+        opencore = paths.vm_dir / "opencore.qcow2"
+        ovmf = paths.vm_dir / "OVMF_CODE.fd"
+        if opencore.exists() and ovmf.exists():
+            cmd += ["--opencore", str(opencore)]
+        cmd += _vm_create_args(cpus, memory, resolution, graphics)
+        ui.busy(step, "准备 macOS 虚拟机", "发现现成的 macOS 磁盘，正在就地导入 reims-ctl（不复制磁盘）…")
+        rc, out = reimsctl.run_ctl(cmd, paths, timeout=None, on_line=show_line)
+        if rc != 0:
+            tail = "\n".join(out.splitlines()[-6:]) if out else "未知错误"
+            return False, (
+                f"导入现成 macOS 磁盘失败（退出码 {rc}）：\n{tail}\n"
+                f"磁盘：{state.disk}\n目录：{paths.vm_dir}"
+            )
+    elif state.kind == "fresh":
+        action = "fresh"
+        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir), "--macos", "tahoe"] + \
+              _vm_create_args(cpus, memory, resolution, graphics)
+        ui.busy(step, "准备 macOS 虚拟机",
+                "未检测到已装好的 macOS：正在向 Apple 下载恢复镜像（约 1 GB）并创建 OpenCore / 虚拟磁盘…")
         rc, out = reimsctl.run_ctl(cmd, paths, timeout=None, on_line=show_line)
         if rc != 0:
             tail = "\n".join(out.splitlines()[-6:]) if out else "未知错误"
             return False, f"创建虚拟机失败（退出码 {rc}）：\n{tail}"
 
-    # 每次启动前刷新设置
-    args = [
-        "set", pth.VM_NAME,
-        "--cpus", str(cpus),
-        "--memory", memory,
-        "--resolution", resolution,
-        "--borderless", "true",
-        "--audio", "true",
-        "--logs", "true",
-        "--gpu", "auto",
-        "--graphics", graphics,
-    ]
+    # installed / installer / 刚导入或刚创建：统一刷新本次启动设置（不触碰磁盘内容）
+    args = ["set", pth.VM_NAME] + _vm_create_args(cpus, memory, resolution, graphics)
     rc, out = reimsctl.run_ctl(args, paths, timeout=120)
     if rc != 0:
         tail = out.splitlines()[-1] if out else "未知错误"
         return False, f"应用虚拟机设置失败：{tail}"
-    return True, f"CPU {cpus} 核 · 内存 {memory} · 分辨率 {resolution} · 模式 {mode}"
+
+    if action == "fresh":
+        note = "首次安装：已创建虚拟机，启动后进入 macOS 恢复界面（先抹掉磁盘，再重装 macOS）"
+    else:
+        note = state.detail
+    mode_text = "GPU 直通(vfio)" if mode == "passthrough" else "Reims vGPU"
+    return True, f"{note}\n资源：CPU {cpus} 核 · 内存 {memory} · 分辨率 {resolution} · 模式 {mode_text}"
 
 
 # ---------------------------------------------------------------- 启动

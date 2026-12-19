@@ -31,11 +31,17 @@
      - 调 `reims-ctl gpus` 获取 Vulkan GPU 名称与 ICD
      - 判定：IOMMU + vfio-pci + 非 boot_vga 的 AMD 独显 + IOMMU 组干净 → `passthrough`；否则 `vgpu`
      - 检测屏幕分辨率（`/sys/class/drm/card*-*/modes`，可被 `MAC2GO_RESOLUTION` 覆盖）
+   - **检测启动分区上的 macOS 虚拟磁盘**（`vmm.inspect_vm`）：
+     - 已注册且 `reims-ctl show mac` 的 `installer none` → 已安装 → 直接 OpenCore 启动
+     - 已注册且挂着恢复镜像（installer 非 none）→ 直接启动进入恢复安装界面
+     - 未注册但 `/var/lib/mac2go/vms/mac/disk.qcow2` 实际占用 ≥3 GB → 就地导入（`--disk-mode in-place`，不复制）后 OpenCore 启动
+     - 都没有 → 首次流程（fresh）
    - **准备虚拟机**（`vmm.py`/`reimsctl.py`）：
      - 环境变量固定：`XDG_CONFIG_HOME/XDG_DATA_HOME/XDG_CACHE_HOME/HOME` 全指向 `/var/lib/mac2go`
-     - 首次：`reims-ctl create mac --dir /var/lib/mac2go/vms/mac --macos tahoe ...`（向 Apple 下载恢复镜像 + 建 OpenCore 与磁盘）
-     - 每次：`reims-ctl set mac --cpus --memory --resolution --borderless true --audio true --logs true --graphics ...`
+     - fresh：`reims-ctl create mac --dir /var/lib/mac2go/vms/mac --macos tahoe ...`（向 Apple 下载恢复镜像 + 建 OpenCore 与 128G 稀疏磁盘）
+     - 其余情况不下载、不重建，只 `reims-ctl set mac --cpus --memory --resolution --borderless true --audio true --logs true --graphics ...`
      - vCPU / 内存按本机自动取（`sizing()`，可 `MAC2GO_VM_CPUS`/`MAC2GO_VM_MEMORY` 覆盖）
+     - 装完系统后在 tty2 执行 `mac2go eject` 弹出恢复镜像，下次启动即直接进入已安装的 macOS
    - **启动**：写 `/run/mac2go/launch.json`，`swaymsg exec /usr/local/bin/mac2go vm-start`，然后 TUI 退出 → foot 关闭 → QEMU 无边框窗口铺满屏幕
 6. `mac2go vm-start`：前台运行 `reims-ctl start mac`（QEMU 在 systemd 用户 scope 里），日志写 `/var/lib/mac2go/logs/vm-start.log`；QEMU 退出后 `swaymsg exit`，sway 结束会回到 tty1 登录 shell
 7. 热键守护 `mac2go-hotkeyd`（C，静态 musl 二进制）：

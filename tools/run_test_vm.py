@@ -125,6 +125,7 @@ def main() -> int:
     ap.add_argument("--shot-interval", type=float, default=8)
     ap.add_argument("--keys", default="", help="启动后自动发送的按键，逗号分隔，如 ret,down,ret")
     ap.add_argument("--keys-at", type=float, default=20, help="第几秒开始发送按键")
+    ap.add_argument("--script", default="", help="定时按键脚本，如 42:ret,58:ret,68:ret（秒:qcode）")
     ap.add_argument("--keep", action="store_true")
     args = ap.parse_args()
 
@@ -150,13 +151,13 @@ def main() -> int:
         "-no-reboot",
     ]
     if args.vga == "virtio":
-        cmd += ["-device", "virtio-vga"]
+        cmd += ["-vga", "virtio"]
     elif args.vga == "std":
         cmd += ["-vga", "std"]
     elif args.vga == "qxl":
         cmd += ["-vga", "qxl"]
-    if args.vga != "none":
-        cmd += ["-vga", "none"] if False else []
+    elif args.vga == "none":
+        cmd += ["-vga", "none"]
     print("[test] 启动 QEMU：", " ".join(cmd))
     proc = subprocess.Popen(cmd)
     stop = threading.Event()
@@ -209,6 +210,13 @@ def main() -> int:
         shot = 0
         keys_sent = False
         keys = [k.strip() for k in args.keys.split(",") if k.strip()]
+        scripted: list[tuple[float, str]] = []
+        for item in args.script.split(","):
+            if ":" in item:
+                t_s, k = item.split(":", 1)
+                scripted.append((float(t_s), k.strip()))
+        scripted.sort()
+        script_idx = 0
         while time.time() - start < args.seconds:
             elapsed = time.time() - start
             time.sleep(min(args.shot_interval, max(0.2, args.seconds - elapsed)))
@@ -227,6 +235,11 @@ def main() -> int:
                 print(f"\n[test] 发送按键: {keys}")
                 qmp.send_keys(keys)
                 keys_sent = True
+            while script_idx < len(scripted) and elapsed >= scripted[script_idx][0]:
+                _, k = scripted[script_idx]
+                print(f"\n[test] {elapsed:5.1f}s 发送按键: {k}")
+                qmp.send_keys([k])
+                script_idx += 1
         if proc.poll() is None:
             print("\n[test] 测试时间到，关闭 QEMU")
         else:

@@ -44,6 +44,13 @@ def cmd_back() -> int:
     return 0 if ok else 1
 
 
+def cmd_eject() -> int:
+    paths = Paths()
+    code, out = reimsctl.run_ctl(["eject", VM_NAME], paths, timeout=60)
+    print(out or ("已弹出安装镜像（下次启动直接进入 macOS）" if code == 0 else f"弹出失败（退出码 {code}）"))
+    return code
+
+
 def cmd_stop() -> int:
     paths = Paths()
     code, out = reimsctl.run_ctl(["stop", VM_NAME, "--force"], paths, timeout=90)
@@ -115,6 +122,8 @@ def main(argv: list[str] | None = None) -> int:
         return vmm.vm_start_main()
     if cmd == "back":
         return cmd_back()
+    if cmd == "eject":
+        return cmd_eject()
     if cmd == "stop":
         return cmd_stop()
     if cmd == "status":

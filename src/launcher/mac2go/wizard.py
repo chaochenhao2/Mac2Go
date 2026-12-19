@@ -24,12 +24,13 @@ def run_tui() -> None:
 def _splash(ui: tui.UI, paths: Paths) -> bool:
     """返回 False 表示用户要求退出。"""
     art = [
-        "    ███╗   ███╗ █████╗  ██████╗       ██████╗  ██████╗  ██████╗",
-        "    ████╗ ████║██╔══██╗██╔════╝      ██╔════╝ ██╔═══██╗██╔════╝",
-        "    ██╔████╔██║███████║██║     █████╗██║  ███╗██║   ██║██║  ███╗",
-        "    ██║╚██╔╝██║██╔══██║██║     ╚════╝██║   ██║██║   ██║██║   ██║",
-        "    ██║ ╚═╝ ██║██║  ██║╚██████╗      ╚██████╔╝╚██████╔╝╚██████╔╝",
-        "    ╚═╝     ╚═╝╚═╝  ╚═╝ ╚═════╝       ╚═════╝  ╚═════╝  ╚═════╝",
+        "╭──────────────────────────────────────────────────────────────╮",
+        "│                                                              │",
+        "│                  M A C 2 G O   ·   macOS                     │",
+        "│                                                              │",
+        "│          让任何电脑用上 macOS · 随身 Linux-To-Go             │",
+        "│                                                              │",
+        "╰──────────────────────────────────────────────────────────────╯",
     ]
     y = ui._header("", "欢迎")
     bottom = ui._footer("Enter 开始   Q 退出到终端")
@@ -41,9 +42,7 @@ def _splash(ui: tui.UI, paths: Paths) -> bool:
             break
         ui.center(row, tui.truncate(line, maxw), ui.color(tui.C_ACCENT, curses.A_BOLD))
         row += 1
-    if row < bottom:
-        ui.center(row, "让任何电脑用上 macOS · 随身 Linux-To-Go", ui.color(tui.C_ACCENT, curses.A_BOLD))
-        row += 2
+    row += 1
     if paths.persistent:
         persist_line = f"持久化目录 {paths.data_dir}：已就绪 ✔（WiFi 配置与 macOS 磁盘保存在启动分区）"
         persist_pair = tui.C_OK
@@ -95,7 +94,9 @@ def _format_hw_lines(hw: dict) -> list[tuple[str, int]]:
     if hw["mode"] == "passthrough":
         lines.append((f"建议模式：GPU 直通（vfio-pci） — {hw['mode_reason']}", tui.C_OK))
     else:
-        lines.append((f"采用模式：Reims vGPU（Metal → Vulkan） — {hw['mode_reason']}", tui.C_OK))
+        lines.append(("采用模式：Reims vGPU（Metal → Vulkan）", tui.C_OK))
+        if hw["mode_reason"] and not hw["mode_reason"].startswith("使用 Reims vGPU"):
+            lines.append((hw["mode_reason"], tui.C_OK))
         if hw["passthrough_reason"]:
             lines.append((f"未启用直通的原因：{hw['passthrough_reason']}", tui.C_DIM))
         if hw["llvmpipe_only"]:
@@ -124,6 +125,35 @@ def _hw_page(ui: tui.UI, paths: Paths) -> tuple[str, str, str] | None:
             continue
         if key in ("q", "Q", "\x1b"):
             return None
+
+
+def _vm_state_lines(state: vmm.VmState, paths: Paths) -> list[tuple[str, int]]:
+    if state.kind in ("installed", "installer", "importable"):
+        tone = tui.C_OK
+    elif state.kind == "orphan":
+        tone = tui.C_ERR
+    else:
+        tone = tui.C_WARN
+    lines: list[tuple[str, int]] = [
+        (f"持久分区：{paths.data_dir}", tui.C_DIM),
+        ("", 0),
+        (state.detail, tone),
+        ("", 0),
+    ]
+    if state.kind in ("installed", "installer", "importable"):
+        lines.append(("→ 直接由 OpenCore 启动 macOS（不下载恢复镜像、不重建磁盘）", tui.C_OK))
+    elif state.kind == "fresh":
+        lines += [
+            ("→ 首次安装流程：下载恢复镜像 → 创建 OpenCore 与虚拟磁盘 → 启动进入恢复界面", 0),
+            ("→ 进入恢复界面后：用磁盘工具抹掉磁盘，再选择重装 macOS", tui.C_DIM),
+            ("→ 需要联网下载约 1 GB 的恢复镜像", tui.C_DIM),
+        ]
+    elif state.kind == "orphan":
+        lines += [
+            ("→ 为避免覆盖数据，向导不会自动处理这个目录", tui.C_DIM),
+            ("→ 先按 Q 退出到终端处理，或继续后按 R 重试", tui.C_DIM),
+        ]
+    return lines
 
 
 def _quit(ui: tui.UI) -> None:
@@ -168,12 +198,20 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
                 _quit(ui)
                 return
 
+        # 检查启动分区上是否已有装好的 macOS 虚拟磁盘：有 → 直接 OpenCore 启动；没有 → 下载/创建/安装
+        vm_state = vmm.inspect_vm(paths)
+        key = ui.info_page("3/3 虚拟机", "检测 macOS 虚拟磁盘", _vm_state_lines(vm_state, paths),
+                           hints="Enter 继续   Q 退出到终端")
+        if key in ("q", "Q", "\x1b"):
+            _quit(ui)
+            return
+
         while True:
             ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
             if ok:
                 break
-            key = ui.info_page("3/3 虚拟机", "准备虚拟机失败", [
-                ("创建 / 设置 macOS 虚拟机失败：", tui.C_ERR),
+            key = ui.info_page("3/3 虚拟机", "准备 macOS 虚拟机失败", [
+                ("准备 macOS 虚拟机失败：", tui.C_ERR),
                 (msg, 0),
                 ("", 0),
                 (f"详细日志目录：{paths.logs_dir}", tui.C_DIM),
@@ -194,18 +232,21 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
         vmm.write_launch(payload)
         store.update_state(last_mode=mode, last_resolution=resolution, last_gpu_pci=gpu_pci)
 
+        msg_lines = msg.splitlines()
         lines = [
             ("即将全屏启动 macOS 虚拟机", tui.C_OK),
             (f"模式：{'GPU 直通（vfio-pci，实验性）' if mode == 'passthrough' else 'Reims vGPU（Metal → Vulkan）'}", 0),
             (f"分辨率：{resolution}（无边框全屏）", 0),
-            (f"配置：{msg}", 0),
+            (msg_lines[0] if msg_lines else "", 0),
+            (msg_lines[1] if len(msg_lines) > 1 else "", tui.C_DIM),
             ("", 0),
             ("启动后：", tui.C_ACCENT),
             ("  · 鼠标点击画面即可把键盘交给 macOS", 0),
             ("  · 按 Ctrl + Win + Alt + Shift 随时切回 Linux 终端（tty2）", 0),
             ("  · 在终端里输入 mac2go back 可回到 macOS，mac2go stop 可强制关机", 0),
-            ("  · 首次运行会进入 macOS 恢复界面：先在磁盘工具里抹掉磁盘，再重装 macOS", tui.C_DIM),
         ]
+        if vm_state.kind in ("fresh", "installer"):
+            lines.append(("  · 首次/安装阶段：在恢复界面用磁盘工具抹掉磁盘，再重装 macOS；装完在终端执行 reims-ctl eject mac", tui.C_DIM))
         key = ui.info_page("3/3 虚拟机", "准备启动", lines,
                            hints="Enter 立即启动   Q 退出到终端")
         if key in ("q", "Q", "\x1b"):

@@ -24,12 +24,15 @@
              2. 硬件检测
                 - 列出 GPU / IOMMU 状态
                 - 有可直通的 AMD 独显 → 直通模式；否则 → Reims vGPU 模式
-             3. 准备虚拟机
-                - reims-ctl 首次会自动向 Apple 下载 macOS 恢复镜像并生成 OpenCore 镜像
+             3. 检测启动分区（/var/lib/mac2go）里有没有 macOS 虚拟磁盘
+                - 有已装好的系统 / 已有现成 disk.qcow2 → 直接由 OpenCore 启动（不下载、不重建）
+                - 只有待安装环境（已挂恢复镜像）→ 直接进入恢复界面继续安装
+                - 什么都没有 → 首次流程：下载 Apple 恢复镜像（约 1 GB）→ 建 OpenCore + 虚拟磁盘 → 进恢复界面安装
                 - 按本机 CPU/内存/分辨率自动设置 vCPU、内存、无边框全屏分辨率
              4. 启动
                 - swaymsg 把 QEMU 窗口铺满全屏（无边框霸屏）
                 - 虚拟机退出后自动退回 Linux 终端
+                - 装完 macOS 后在终端执行 `mac2go eject` 弹出恢复镜像，下次启动就直接进已装好的 macOS
 ```
 
 ## 目录结构

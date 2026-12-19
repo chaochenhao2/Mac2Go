@@ -94,8 +94,10 @@ chmod -R a+rX /usr/local/lib/mac2go
 # python 预编译（可选，加快首次启动）
 python3 -m compileall -q /usr/local/lib/mac2go || true
 
-# /etc/profile.d 权限
+# /etc/profile.d 与 systemd drop-in 权限（配置文件不能带可执行位）
 chmod 644 /etc/profile.d/mac2go-tty1.sh /etc/profile.d/mac2go-tty2.sh 2>/dev/null || true
+find /etc/systemd/system -name '*.conf' -exec chmod 644 {} + 2>/dev/null || true
+find /etc/systemd/system /etc/udev/rules.d /etc/mac2go /etc/sysctl.d -type f -name '*' -exec chmod 644 {} + 2>/dev/null || true
 
 log "启用 systemd 单元"
 systemctl mask systemd-firstboot.service || true
