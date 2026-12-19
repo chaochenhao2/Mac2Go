@@ -37,6 +37,7 @@
      - 未注册但 `/var/lib/mac2go/vms/mac/disk.qcow2` 实际占用 ≥3 GB → 就地导入（`--disk-mode in-place`，不复制）后 OpenCore 启动
      - 都没有 → 首次流程（fresh）
    - **准备虚拟机**（`vmm.py`/`reimsctl.py`）：
+     - 开跑前 `seed_reims_util_cache()`：把内置在 `/usr/share/mac2go/reims-util-cache/` 的三个固定文件（`OpenCore-1.0.8-RELEASE.zip`、`OcBinaryData-32500d5e…zip`、`edk2-ovmf-202608-1-any.pkg.tar.zst`，已按上游固定 SHA-256 校验）复制到 `/var/lib/mac2go/cache/reims-util/`；reims-util 校验命中后**不再联网下载**（GitHub / Arch Archive 在国内很慢，约 23 MiB 直接内置）
      - 环境变量固定：`XDG_CONFIG_HOME/XDG_DATA_HOME/XDG_CACHE_HOME/HOME` 全指向 `/var/lib/mac2go`
      - fresh：`reims-ctl create mac --dir /var/lib/mac2go/vms/mac --macos tahoe ...`（向 Apple 下载恢复镜像 + 建 OpenCore 与 128G 稀疏磁盘）
      - 其余情况不下载、不重建，只 `reims-ctl set mac --cpus --memory --resolution --borderless true --audio true --logs true --graphics ...`
@@ -78,7 +79,12 @@
 | `alpine-virt.iso`（3.25.1） | 68 MB | 清华 Alpine 镜像（仅作构建机，内存运行） |
 | `archlinux-bootstrap.tar.zst`（2026.12.01） | 128 MB | 清华 Arch 镜像（目标根底包 + pacman） |
 | `reims-vgpu-linux-x86_64.tar.gz`（2026-12-17.85d71eb） | 254 MB | GitHub release（gh-proxy.org 加速） |
+| `bundled/OpenCore-1.0.8-RELEASE.zip` | 10.1 MiB | acidanthera/OpenCorePkg（内置进系统，免首次联网） |
+| `bundled/OcBinaryData-32500d5e….zip` | 7.8 MiB | acidanthera/OcBinaryData（内置，picker 图标/开机音） |
+| `bundled/edk2-ovmf-202608-1-any.pkg.tar.zst` | 5.2 MiB | archive.archlinux.org（reims-util 固定版本 OVMF，内置） |
 | `ovmf2/usr/share/edk2/x64/OVMF_CODE.4m.fd` 等 | ~10 MB | 清华 Arch extra `edk2-ovmf`（测试虚拟机用） |
+
+`python tools/build.py --fetch-only` 负责下载并校验 `bundled/` 三个文件；`tools/build.py` 构建时会放进 vvfat 载荷盘的 `usercache/`，由 `target-setup.sh` 装到 `/usr/share/mac2go/reims-util-cache/` 并预置到 `/var/lib/mac2go/cache/reims-util/`。
 
 构建命令（无需 WSL）：
 

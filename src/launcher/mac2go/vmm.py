@@ -135,7 +135,7 @@ def inspect_vm(paths) -> VmState:
             alloc, str(disk_path),
         )
 
-    # 不在 reims-ctl 注册表里，但启动分区上已经有磁盘文件：尝试就地导入
+    # 不在 reims-ctl 注册表里，但启动分区上已经有磁盘文件
     if disk_default.exists():
         alloc = _disk_allocated_gb(disk_default)
         if alloc >= 3.0:
@@ -144,9 +144,10 @@ def inspect_vm(paths) -> VmState:
                 f"发现启动分区上的现成 macOS 磁盘（已用约 {alloc:.1f} GB）：就地导入（不复制）并用 OpenCore 启动",
                 alloc, str(disk_default),
             )
+        # 没有注册记录且磁盘几乎是空的：上次首次安装中途被打断（如下载 OpenCore 时断电/退出）
         return VmState(
-            "orphan",
-            f"发现未注册的磁盘文件 {disk_default}（仅占用 {alloc:.1f} GB，可能尚未安装系统，且缺少 reims-ctl 记录）",
+            "stale",
+            f"发现上次中断留下的空虚拟磁盘（仅占用 {alloc:.1f} GB，无 reims-ctl 记录）：将清理后继续首次安装（已下载的恢复镜像会复用）",
             alloc, str(disk_default),
         )
 
@@ -155,6 +156,38 @@ def inspect_vm(paths) -> VmState:
         "未检测到 macOS 虚拟磁盘：将向 Apple 下载恢复镜像（约 1 GB）、创建 OpenCore 与虚拟磁盘并进入安装流程",
         0.0, "",
     )
+
+
+BUNDLED_REIMS_UTIL_CACHE = "/usr/share/mac2go/reims-util-cache"
+
+
+def seed_reims_util_cache(paths) -> int:
+    """把系统内置的 OpenCore/OcBinaryData/OVMF 缓存种子到 reims-util 的缓存目录。
+
+    reims-util 用固定 SHA-256 校验缓存文件，命中后就不再联网下载（解决 GitHub / Arch Archive 慢）。
+    返回本次复制的文件数；已存在（按大小判断）则跳过。
+    """
+    src = Path(BUNDLED_REIMS_UTIL_CACHE)
+    if not src.is_dir():
+        return 0
+    dst = paths.cache_dir / "reims-util"
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return 0
+    copied = 0
+    for f in sorted(src.iterdir()):
+        if not f.is_file():
+            continue
+        target = dst / f.name
+        try:
+            if target.exists() and target.stat().st_size == f.stat().st_size:
+                continue
+            shutil.copyfile(f, target)
+            copied += 1
+        except OSError:
+            continue
+    return copied
 
 
 def _vm_create_args(cpus: int, memory: str, resolution: str, graphics: str) -> list[str]:
@@ -184,16 +217,18 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
         if line.strip():
             ui.busy(step, "准备 macOS 虚拟机", tui.truncate(line.strip(), max(20, ui.size()[1] - 8)))
 
+    # 先把内置的 OpenCore / OcBinaryData / OVMF 缓存种子到 reims-util 缓存目录
+    seed_reims_util_cache(paths)
+
     state = inspect_vm(paths)
     action = "direct"
-    if state.kind == "orphan":
-        return False, (
-            state.detail + "\n\n"
-            "处理办法（在 tty2 Linux 终端）：\n"
-            "  · 确认这里已有装好的 macOS 磁盘：用 reims-ctl create 手动导入；或\n"
-            f"  · 删除该文件重新首次安装：rm -f {state.disk}\n"
-            "处理完回到向导按 R 重试。"
-        )
+    if state.kind == "stale":
+        # 上次首次安装中断留下的空盘 + 无注册记录：清理后重新走首次安装（不会丢失用户系统）
+        try:
+            shutil.rmtree(paths.vm_dir, ignore_errors=True)
+        except OSError:
+            pass
+        state = VmState("fresh", state.detail)
 
     if state.kind == "importable":
         action = "import"

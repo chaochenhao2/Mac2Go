@@ -100,6 +100,7 @@ mkdir -p "$TARGET/root/mac2go-payload"
 cp -a "$PAYLOAD/rootfs" "$TARGET/root/mac2go-payload/rootfs"
 cp -a "$PAYLOAD/scripts" "$TARGET/root/mac2go-payload/scripts"
 cp -a "$PAYLOAD/src" "$TARGET/root/mac2go-payload/src"
+[ -d "$PAYLOAD/usercache" ] && cp -a "$PAYLOAD/usercache" "$TARGET/root/mac2go-payload/usercache"
 cp "$CACHE/reims-vgpu-linux-x86_64.tar.gz" "$TARGET/root/mac2go-payload/reims-vgpu.tar.gz"
 
 log "进入 Arch chroot 执行 target-setup.sh"

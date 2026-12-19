@@ -133,7 +133,7 @@ def _vm_state_lines(state: vmm.VmState, paths: Paths) -> list[tuple[str, int]]:
     elif state.kind == "orphan":
         tone = tui.C_ERR
     else:
-        tone = tui.C_WARN
+        tone = tui.C_WARN  # fresh / stale
     lines: list[tuple[str, int]] = [
         (f"持久分区：{paths.data_dir}", tui.C_DIM),
         ("", 0),
@@ -142,16 +142,11 @@ def _vm_state_lines(state: vmm.VmState, paths: Paths) -> list[tuple[str, int]]:
     ]
     if state.kind in ("installed", "installer", "importable"):
         lines.append(("→ 直接由 OpenCore 启动 macOS（不下载恢复镜像、不重建磁盘）", tui.C_OK))
-    elif state.kind == "fresh":
+    elif state.kind in ("fresh", "stale"):
         lines += [
             ("→ 首次安装流程：下载恢复镜像 → 创建 OpenCore 与虚拟磁盘 → 启动进入恢复界面", 0),
             ("→ 进入恢复界面后：用磁盘工具抹掉磁盘，再选择重装 macOS", tui.C_DIM),
             ("→ 需要联网下载约 1 GB 的恢复镜像", tui.C_DIM),
-        ]
-    elif state.kind == "orphan":
-        lines += [
-            ("→ 为避免覆盖数据，向导不会自动处理这个目录", tui.C_DIM),
-            ("→ 先按 Q 退出到终端处理，或继续后按 R 重试", tui.C_DIM),
         ]
     return lines
 

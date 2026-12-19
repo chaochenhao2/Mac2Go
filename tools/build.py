@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import shutil
 import socket
@@ -46,6 +47,77 @@ REIMS_TAR = CACHE_DIR / "reims-vgpu-linux-x86_64.tar.gz"
 KERNEL_DIR = CACHE_DIR / "alpine-extract"
 PORT = 5599
 
+# reims-util 首次建 OpenCore 镜像时会从外网下载这三个固定文件（SHA-256 校验）。
+# GitHub / Arch Archive 在国内很慢，所以提前下载好内置进系统，首次启动时直接种子到缓存目录，
+# reims-util 校验 SHA-256 通过后就不再联网下载。
+BUNDLED_DIR = CACHE_DIR / "bundled"
+BUNDLED_FILES = [
+    (
+        "OpenCore-1.0.8-RELEASE.zip",
+        [
+            "https://gh-proxy.org/https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip",
+            "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.8/OpenCore-1.0.8-RELEASE.zip",
+        ],
+        "2011e8b7216ecb2645d97ea710df965947edd406846e92050b9bc4190be6d27b",
+    ),
+    (
+        "OcBinaryData-32500d5e3313f11cad00351ba1c6f9a4aa6cb0f7.zip",
+        [
+            "https://gh-proxy.org/https://github.com/acidanthera/OcBinaryData/archive/32500d5e3313f11cad00351ba1c6f9a4aa6cb0f7.zip",
+            "https://github.com/acidanthera/OcBinaryData/archive/32500d5e3313f11cad00351ba1c6f9a4aa6cb0f7.zip",
+        ],
+        "1ced15b42352a3a6c1b76ca95951f337fa79899acfb4ed80f329191716623741",
+    ),
+    (
+        "edk2-ovmf-202608-1-any.pkg.tar.zst",
+        [
+            "https://archive.archlinux.org/packages/e/edk2-ovmf/edk2-ovmf-202608-1-any.pkg.tar.zst",
+            "https://umea.archive.pkgbuild.com/packages/e/edk2-ovmf/edk2-ovmf-202608-1-any.pkg.tar.zst",
+        ],
+        "bee34c6036ebd0e96562b7330d2d3ddf75e240cfc44a6d506a5ccb6390eafb91",
+    ),
+]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def ensure_bundled() -> None:
+    BUNDLED_DIR.mkdir(parents=True, exist_ok=True)
+    for name, urls, expected in BUNDLED_FILES:
+        dst = BUNDLED_DIR / name
+        if dst.exists() and dst.stat().st_size > 0 and sha256_file(dst) == expected:
+            print(f"[build] 内置缓存已就绪: {name} ({dst.stat().st_size / 1048576:.1f} MiB)")
+            continue
+        if dst.exists():
+            dst.unlink()
+        ok = False
+        for url in urls:
+            for attempt in range(1, 30):
+                print(f"[build] 下载 {name} … 第 {attempt} 次 ({url.split('/')[2]})")
+                r = subprocess.run(
+                    ["curl", "-sS", "-L", "--ssl-no-revoke", "-C", "-",
+                     "--connect-timeout", "15", "--speed-limit", "2000", "--speed-time", "45",
+                     "-o", str(dst), url],
+                )
+                if dst.exists() and sha256_file(dst) == expected:
+                    ok = True
+                    break
+                if r.returncode == 0 and dst.exists():
+                    # 下载“成功”但哈希不对：删掉重来，避免在坏文件上续传
+                    dst.unlink()
+                time.sleep(2)
+            if ok:
+                break
+        if not ok:
+            raise SystemExit(f"下载失败或 SHA-256 不匹配: {name}")
+        print(f"[build] 下载完成: {name} ({dst.stat().st_size / 1048576:.1f} MiB)")
+
 
 def stage_payload() -> None:
     if PAYLOAD_DIR.exists():
@@ -54,7 +126,16 @@ def stage_payload() -> None:
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".git")
     for name in ("rootfs", "scripts", "src"):
         shutil.copytree(WORKSPACE / name, PAYLOAD_DIR / name, ignore=ignore)
-    print(f"[build] 载荷已复制到 {PAYLOAD_DIR}")
+    # 把 reims-util 的固定离线缓存文件放进载荷（vvfat 载荷盘容量足够，约几百 MB）
+    usercache = PAYLOAD_DIR / "usercache"
+    usercache.mkdir(parents=True, exist_ok=True)
+    for name, _, expected in BUNDLED_FILES:
+        src = BUNDLED_DIR / name
+        if not src.exists() or sha256_file(src) != expected:
+            raise SystemExit(f"缺少已校验的内置缓存文件: {src}（先运行 python tools/build.py --fetch-only）")
+        shutil.copyfile(src, usercache / name)
+    total = sum(p.stat().st_size for p in usercache.iterdir())
+    print(f"[build] 载荷已复制到 {PAYLOAD_DIR}（内置 OpenCore 缓存 {total / 1048576:.1f} MiB）")
 
 
 def extract_alpine_boot() -> tuple[Path, Path]:
@@ -278,9 +359,13 @@ if __name__ == "__main__":
     ap.add_argument("--size", default="10G", help="目标镜像大小（默认 10G；稀疏写入，实际占用取决于系统体积）")
     ap.add_argument("--timeout", type=float, default=3600, help="构建超时秒数")
     ap.add_argument("--keep-running", action="store_true", help="结束后不关闭 QEMU（调试用）")
+    ap.add_argument("--fetch-only", action="store_true", help="只下载并校验内置 OpenCore/OVMF 缓存，不构建")
     args = ap.parse_args()
     SIZE = args.size
     FRESH = args.fresh
+    ensure_bundled()
+    if args.fetch_only:
+        sys.exit(0)
     for p in (QEMU, QEMU_IMG, SEVEN_ZIP):
         if not p.exists():
             raise SystemExit(f"缺少工具: {p}")

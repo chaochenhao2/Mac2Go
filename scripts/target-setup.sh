@@ -80,6 +80,21 @@ sed -i -E 's|^MODULES=.*|MODULES=(xhci_pci xhci_hcd usb_storage uas nvme nvme_co
 sed -i -E 's|^HOOKS=.*|HOOKS=(base udev microcode modconf keyboard block filesystems fsck)|' /etc/mkinitcpio.conf
 mkinitcpio -P
 
+log "内置 reims-util 离线缓存（OpenCore / OcBinaryData / OVMF，SHA-256 已校验）"
+if [ -d "$PAYLOAD/usercache" ]; then
+    mkdir -p /usr/share/mac2go/reims-util-cache
+    cp -f "$PAYLOAD/usercache"/* /usr/share/mac2go/reims-util-cache/
+    chmod 644 /usr/share/mac2go/reims-util-cache/*
+    # 同时也预置到持久数据目录的缓存位置（首次启动无需再复制；独立数据分区时由启动器补种）
+    mkdir -p /var/lib/mac2go/cache/reims-util
+    cp -f "$PAYLOAD/usercache"/* /var/lib/mac2go/cache/reims-util/
+    chmod 644 /var/lib/mac2go/cache/reims-util/*
+    chown -R 1000:1000 /var/lib/mac2go/cache
+    du -sh /usr/share/mac2go/reims-util-cache /var/lib/mac2go/cache/reims-util
+else
+    echo "警告：载荷中没有 usercache，首次创建 OpenCore 时仍需联网下载" >&2
+fi
+
 log "叠加 Mac2Go rootfs 文件"
 cp -a "$ROOTFS"/. /
 # 可执行权限
