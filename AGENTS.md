@@ -64,6 +64,15 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 首次创建：Apple 恢复镜像下载（可断点续传）→ 本地 OpenCore 构建（内置缓存，不联网）→ 建盘 → 「准备启动」页
   - 热键 `Ctrl+Win+Alt+Shift` 成功切到 tty2（root 终端 + `mac2go logs`）
   - 关键修复：`/run/mac2go` 无写权限（改用 `$XDG_RUNTIME_DIR/mac2go/launch.json`）；`reims-ctl start` 立即返回导致 sway 被关（改为轮询 VM 状态直到停止）
-- [ ] 最终镜像重建 + 真机（Ryzen 7 H 255 + Radeon 780M）U 盘启动实测（交给用户）
+- [x] 移动硬盘 / Linux-To-Go 布局（2026-12-19）：
+  - 10G 基础镜像 DD 到 ≥32G 移动硬盘后，首次启动 `mac2go-data-mount` 自动在盘尾未分配空间建 exFAT 分区（GPT 分区名 `MAC2GO_SHARE`，**卷标 `MAC2GOSHARE`**——exFAT 卷标上限 11 字符，之前用 MAC2GO_SHARE 12 字符导致 mkfs 失败），挂载到 `/var/lib/mac2go/shared`
+  - 有共享分区时 `Paths` 把 `vm_dir=shared/Mac2Go/macos`、`xdg_data_dir=shared/Mac2Go/data`（恢复镜像在 `reims-ctl/installers`），WiFi/state/logs/缓存仍在 root ext4 的 `/var/lib/mac2go`；普通文件也可放 exFAT 任意位置，Windows/macOS 可直接读写
+  - 虚拟磁盘上限 `--disk-size` 自动按共享分区剩余空间取 `max(24G, min(128G, free-8G))`
+  - 小盘/10G 测试镜像无未分配空间时自动退化到根分区路径
+  - initramfs 补 `ehci_pci ehci_hcd uhci_hcd ohci_pci exfat`（USB2 移动硬盘可引导）；安装 `exfatprogs`
+  - `vm_start_main`：`reims-vgpu` 启动失败或 VM 8s 内退出 → 自动 `reims-ctl set --graphics vmware-svga` 重试一次；都失败写 `logs/last-error.txt`，`mac2go-session` 在 sway 退出后把错误摘要打印到 tty1
+  - 验证：`qemu-img convert -S 4M out/mac2go.img ext-test.qcow2 && qemu-img resize ext-test.qcow2 24G` 模拟大移动硬盘，首次启动自动建分区+格式化+挂载成功，二次启动按卷标自动挂载；10G 小盘回归正常（截图 `out/test/ext-second-boot.png`、`out/test/small-disk-boot.png`）
+  - 踩坑：Windows 用 Python `write_text` 改 `rootfs/` 脚本会写成 CRLF，导致 `/usr/local/bin/*` shebang 失效（systemd status=203/EXEC），改完必须确保 rootfs 脚本 LF
+- [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
-- 注意：当前 `out/mac2go.img` 是 10G 测试镜像，只够到 macOS 恢复界面；装完整 macOS 需要 30–40G（做 U 盘时用更大 `--size` 或自动建 MAC2GO_DATA 分区）
+- 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
