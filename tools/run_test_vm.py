@@ -127,10 +127,12 @@ def main() -> int:
     ap.add_argument("--keys-at", type=float, default=20, help="第几秒开始发送按键")
     ap.add_argument("--script", default="", help="定时按键脚本，如 42:ret,58:ret,68:ret（秒:qcode）")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--image", default=str(IMAGE), help="要启动的 raw/qcow2 镜像路径（默认 out/mac2go.img）")
     args = ap.parse_args()
 
-    if not IMAGE.exists():
-        raise SystemExit(f"镜像不存在: {IMAGE}")
+    image_path = Path(args.image)
+    if not image_path.exists():
+        raise SystemExit(f"镜像不存在: {image_path}")
     TEST_DIR.mkdir(parents=True, exist_ok=True)
     vars_copy = TEST_DIR / "OVMF_VARS.fd"
     shutil.copyfile(OVMF_VARS, vars_copy)
@@ -143,7 +145,7 @@ def main() -> int:
         "-m", args.mem, "-smp", args.smp,
         "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
         "-drive", f"if=pflash,format=raw,file={vars_copy}",
-        "-drive", f"file={IMAGE},format=raw,if=virtio,cache=unsafe",
+        "-drive", f"file={image_path},format={'qcow2' if str(image_path).lower().endswith('.qcow2') else 'raw'},if=virtio,cache=unsafe",
         "-nic", "user,model=e1000e",
         "-qmp", f"tcp:127.0.0.1:{QMP_PORT},server=on,wait=off",
         "-serial", f"tcp:127.0.0.1:{SERIAL_PORT},server=on,wait=off",

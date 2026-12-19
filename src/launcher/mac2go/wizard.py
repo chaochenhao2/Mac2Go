@@ -51,6 +51,7 @@ def _splash(ui: tui.UI, paths: Paths) -> bool:
         persist_pair = tui.C_WARN
     for text, pair in [
         (persist_line, persist_pair),
+        (paths.storage_note, tui.C_OK if paths.shared_dir is not None else tui.C_DIM),
         ("", 0),
         ("流程：网络设置 → 硬件检测 → 准备并全屏启动 macOS", 0),
         ("进入 macOS 后，按 Ctrl + Win + Alt + Shift 可随时切回 Linux 终端（tty2）", tui.C_DIM),

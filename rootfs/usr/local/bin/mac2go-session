@@ -18,4 +18,15 @@ if [ "$status" -ne 0 ]; then
     tail -n 20 "$log" 2>/dev/null || true
     echo
 fi
+# macOS 虚拟机启动失败时，在退回终端前把错误摘要显示出来（ASCII，控制台字体可显示）
+err=/var/lib/mac2go/logs/last-error.txt
+if [ -s "$err" ]; then
+    echo
+    echo "=============== Mac2Go: macOS VM did not start ==============="
+    cat "$err" 2>/dev/null || true
+    echo "=============================================================="
+    echo "Run 'mac2go logs' for details. Re-run the wizard by rebooting or"
+    echo "logging out and back in (tty1) to try again."
+    echo
+fi
 exec bash --login

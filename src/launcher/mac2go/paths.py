@@ -71,22 +71,52 @@ class Paths:
         self.wifi_json = self.data_dir / "wifi.json"
         self.state_json = self.data_dir / "state.json"
         self.logs_dir = self.data_dir / "logs"
-        self.vms_dir = self.data_dir / "vms"
-        self.vm_dir = self.vms_dir / VM_NAME
         self.config_dir = self.data_dir / "config"
-        self.xdg_data_dir = self.data_dir / "data"
         self.cache_dir = self.data_dir / "cache"
         self.home_dir = self.data_dir / "home"
-        self.installers_dir = self.data_dir / "data" / "reims-ctl" / "installers"
+
+        # 共享 exFAT 分区（/var/lib/mac2go/shared，由 mac2go-data-mount 挂载）：
+        # 如果有，就把 macOS 虚拟磁盘、恢复镜像放到这个 exFAT 分区里，和用户的普通文件在一起，
+        # Windows / macOS 插上移动硬盘也能直接看到并使用剩余空间；否则退化到根分区。
+        share = self.data_dir / "shared"
+        self.shared_dir: Path | None = None
+        try:
+            if (share / ".mac2go-ready").exists() and os.access(share, os.W_OK):
+                self.shared_dir = share
+        except OSError:
+            self.shared_dir = None
+
+        if self.shared_dir is not None:
+            root = self.shared_dir / "Mac2Go"
+            self.vms_dir = root
+            self.vm_dir = root / "macos"
+            self.xdg_data_dir = root / "data"
+            self.installers_dir = self.xdg_data_dir / "reims-ctl" / "installers"
+        else:
+            self.vms_dir = self.data_dir / "vms"
+            self.vm_dir = self.vms_dir / VM_NAME
+            self.xdg_data_dir = self.data_dir / "data"
+            self.installers_dir = self.xdg_data_dir / "reims-ctl" / "installers"
+
         for d in (
             self.logs_dir,
             self.vms_dir,
+            self.vm_dir,
             self.config_dir,
             self.xdg_data_dir,
             self.cache_dir,
             self.home_dir,
         ):
-            d.mkdir(parents=True, exist_ok=True)
+            try:
+                d.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+
+    @property
+    def storage_note(self) -> str:
+        if self.shared_dir is not None:
+            return f"共享 exFAT 分区：{self.shared_dir}（macOS 磁盘、恢复镜像与你的普通文件都在这里）"
+        return f"未检测到共享 exFAT 分区：macOS 磁盘放在根分区 {self.data_dir}"
 
     @staticmethod
     def _find_mount_source(path: Path) -> str:

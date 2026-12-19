@@ -3,7 +3,12 @@
 一个可随身携带的 Linux-To-Go 系统（刷进 U 盘到处插）：开机自动加载驱动、配置网络、检测 GPU，自动判断用 **GPU 直通（VFIO）** 还是 **Reims vGPU（Metal → Vulkan 转译）**，然后全屏启动带显卡加速的 macOS 虚拟机。
 
 - 虚拟机里按 **`Ctrl + Win + Alt + Shift`** 随时切回 Linux 终端（tty2），再按一次切回 macOS。
-- WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在 Linux 启动分区里，换电脑也能带着走。
+- WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在启动盘里，换电脑也能带着走。
+- **移动硬盘布局**：10G 基础镜像 DD 写入 ≥32G 移动硬盘后，首次启动会自动在盘尾未分配空间创建 **exFAT 共享分区（LABEL=MAC2GO_SHARE）** 并挂到 `/var/lib/mac2go/shared`：
+  - macOS 虚拟磁盘、恢复镜像放在 `MAC2GO_SHARE/Mac2Go/` 里，和你的普通文件同分区
+  - Windows / macOS 插上移动硬盘可直接读写该 exFAT 分区放文件
+  - 小盘（如 10G 测试镜像）没有多余空间时自动退化到根 ext4，不影响启动
+- 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - 全程不依赖 WSL。
 
 > 说明：本项目只是把开源上游（[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)、Arch Linux 等）组装成一个开箱即用的随身系统。macOS 的 EULA 不允许在非 Apple 硬件上运行，本项目仅供技术研究与学习；macOS 安装介质由 Apple 官方服务器下载，本项目不分发任何 Apple 二进制。

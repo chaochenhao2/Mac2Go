@@ -76,7 +76,7 @@ printf '# reims-ctl: USB devices for VMs (reims-ctl usb --help)\nSUBSYSTEM=="usb
 
 log "配置 mkinitcpio（可移植：不带 autodetect，显式带 USB/NVMe/SATA/文件系统驱动）"
 cp /etc/mkinitcpio.conf /etc/mkinitcpio.conf.orig
-sed -i -E 's|^MODULES=.*|MODULES=(xhci_pci xhci_hcd usb_storage uas nvme nvme_core ahci sd_mod vfat nls_cp437 nls_iso8859_1 nls_utf8 ext4 squashfs overlay virtio_blk virtio_pci virtio_scsi virtio_net usbhid hid_generic)|' /etc/mkinitcpio.conf
+sed -i -E 's|^MODULES=.*|MODULES=(xhci_pci xhci_hcd ehci_pci ehci_hcd uhci_hcd ohci_pci usb_storage uas nvme nvme_core ahci sd_mod vfat exfat nls_cp437 nls_iso8859_1 nls_utf8 ext4 squashfs overlay virtio_blk virtio_pci virtio_scsi virtio_net usbhid hid_generic)|' /etc/mkinitcpio.conf
 sed -i -E 's|^HOOKS=.*|HOOKS=(base udev microcode modconf keyboard block filesystems fsck)|' /etc/mkinitcpio.conf
 mkinitcpio -P
 

@@ -91,6 +91,7 @@ which
 kbd
 e2fsprogs
 dosfstools
+exfatprogs
 parted
 gptfdisk
 efibootmgr

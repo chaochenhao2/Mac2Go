@@ -10,6 +10,21 @@
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
+### 移动硬盘 / exFAT 共享分区布局
+
+- 基础镜像 10G：`vda1` ESP 1G + `vda2` root ext4 9G（GPT 末尾在 10G 处）
+- 用 DD/raw 模式写到更大的移动硬盘后，首次启动 `mac2go-data-mount` 会：
+  1. `sgdisk -e` 把备份 GPT 挪到盘尾
+  2. 检测最后一个分区之后的未分配空间（≥2GiB）→ `parted mkpart MAC2GO_SHARE exfat` + `mkfs.exfat -L MAC2GO_SHARE`
+  3. 挂载到 `/var/lib/mac2go/shared`（`uid=1000,gid=1000,umask=022`），创建 `Mac2Go/macos`、`Mac2Go/data`
+- `Paths`（`src/launcher/mac2go/paths.py`）检测到 `/var/lib/mac2go/shared/.mac2go-ready` 时：
+  - `vm_dir` = `shared/Mac2Go/macos`（disk.qcow2 / installer.img / opencore.qcow2 / OVMF）
+  - `xdg_data_dir` = `shared/Mac2Go/data`（恢复镜像在 `Mac2Go/data/reims-ctl/installers`）
+  - WiFi/state/logs/缓存仍留在 root ext4 的 `/var/lib/mac2go/`
+  - 虚拟磁盘上限 `--disk-size` 按共享分区剩余空间自动取（`max(24G, min(128G, free-8G))`）
+- 没有共享分区（小盘 / 10G 测试镜像）时自动退化到旧的根分区路径 `/var/lib/mac2go/vms/mac`。
+- `vm_start_main`：`reims-vgpu` 启动失败或 VM 在 8s 内退出 → 自动 `set --graphics vmware-svga` 重试一次；都失败写 `logs/last-error.txt`，`mac2go-session` 在 sway 退出后把摘要打印到 tty1。
+
 启动链：
 
 1. UEFI → systemd-boot → `vmlinuz-linux`（Arch 7.3.x）+ `initramfs-linux.img`（含 USB/NVMe/SATA/文件系统驱动，不带 autodetect，便于到处插）

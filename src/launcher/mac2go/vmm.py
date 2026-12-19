@@ -206,6 +206,15 @@ def _vm_create_args(cpus: int, memory: str, resolution: str, graphics: str) -> l
     ]
 
 
+def _vm_disk_size_gb(paths) -> int:
+    """按 vm_dir 所在分区（共享 exFAT 分区优先）的剩余空间，选一个合适的 macOS 虚拟磁盘上限。"""
+    try:
+        free_gb = shutil.disk_usage(paths.vm_dir).free / (1024 ** 3)
+    except OSError:
+        free_gb = 32.0
+    return max(24, min(128, int(free_gb - 8)))
+
+
 def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]:
     """按启动分区现状准备虚拟机：已有系统直接启动；没有才下载 recovery 并创建。"""
     step = "3/3 虚拟机"
@@ -252,7 +261,9 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
             )
     elif state.kind == "fresh":
         action = "fresh"
-        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir), "--macos", "tahoe"] + \
+        disk_gb = _vm_disk_size_gb(paths)
+        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir), "--macos", "tahoe",
+               "--disk-size", f"{disk_gb}G"] + \
               _vm_create_args(cpus, memory, resolution, graphics)
         ui.busy(step, "准备 macOS 虚拟机",
                 "未检测到已装好的 macOS：正在向 Apple 下载恢复镜像（约 1 GB）并创建 OpenCore / 虚拟磁盘…")
@@ -335,44 +346,106 @@ def _vm_state(paths) -> str:
     return ""
 
 
+def _write_last_error(paths, lines: list[str]) -> None:
+    try:
+        (paths.logs_dir / "last-error.txt").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+
+
+def _clear_last_error(paths) -> None:
+    try:
+        (paths.logs_dir / "last-error.txt").unlink()
+    except OSError:
+        pass
+
+
+def _run_vm_once(paths, min_alive: float = 8.0) -> tuple[bool, str]:
+    """启动一次 VM 并等它结束。返回 (是否稳定运行过, 错误摘要)。"""
+    rc, out = reimsctl.run_ctl(
+        ["start", pth.VM_NAME], paths, timeout=None,
+        on_line=lambda line: _log_line(paths, line),
+    )
+    if rc != 0:
+        tail = [l for l in (out or "").strip().splitlines() if l.strip()]
+        return False, f"reims-ctl start 失败 (rc={rc}): " + (tail[-1] if tail else "")
+    # reims-ctl start 在 QEMU 启动后就返回；这里必须保持 sway（以及 QEMU 的窗口）
+    # 存活，直到虚拟机真正停止，否则会立刻把 macOS 窗口关掉。
+    _log_line(paths, "mac: started; keeping the session alive until the VM stops ...")
+    t0 = time.time()
+    seen_running = False
+    stopped_checks = 0
+    state = ""
+    while True:
+        time.sleep(2)
+        state = _vm_state(paths)
+        running = ("running" in state) or ("pid" in state)
+        if running:
+            seen_running = True
+            stopped_checks = 0
+        else:
+            if not seen_running and time.time() - t0 < 30:
+                continue  # 刚启动还没进入 running 状态，多等一会
+            stopped_checks += 1
+            if stopped_checks >= 2:
+                break
+    alive = time.time() - t0
+    _log_line(paths, f"=== VM session ended: state={state!r} seen_running={seen_running} alive={alive:.1f}s ===")
+    if not seen_running or alive < min_alive:
+        return False, f"VM 未能稳定启动（state={state!r}，仅运行 {alive:.1f}s）"
+    return True, ""
+
+
+def _set_graphics(paths, graphics: str) -> tuple[bool, str]:
+    rc, out = reimsctl.run_ctl(["set", pth.VM_NAME, "--graphics", graphics], paths,
+                               timeout=180, on_line=lambda line: _log_line(paths, line))
+    return rc == 0, (out or "").strip()
+
+
 def vm_start_main() -> int:
     paths = pth.Paths()
     payload = read_launch()
     mode = payload.get("mode", "vgpu")
+    _clear_last_error(paths)
     _log_line(paths, f"=== vm-start mode={mode} {time.strftime('%F %T')} ===")
     code = 1
     if mode == "passthrough":
         code = start_passthrough(payload, paths)
+        if code != 0:
+            _write_last_error(paths, [
+                "GPU passthrough VM failed to start.",
+                "Run 'mac2go logs' for details.",
+            ])
     else:
-        rc, out = reimsctl.run_ctl(
-            ["start", pth.VM_NAME], paths, timeout=None,
-            on_line=lambda line: _log_line(paths, line),
-        )
-        code = rc
-        if rc != 0:
-            _log_line(paths, f"reims-ctl start 失败: {out[-2000:] if out else ''}")
+        ok, err = _run_vm_once(paths)
+        if ok:
+            code = 0
         else:
-            # reims-ctl start 在 QEMU 启动后就返回；这里必须保持 sway（以及 QEMU 的窗口）
-            # 存活，直到虚拟机真正停止，否则会立刻把 macOS 窗口关掉。
-            _log_line(paths, "mac: started; keeping the session alive until the VM stops ...")
-            seen_running = False
-            stopped_checks = 0
-            state = ""
-            start_wait = time.time() + 30
-            while True:
-                time.sleep(2)
-                state = _vm_state(paths)
-                running = ("running" in state) or ("pid" in state)
-                if running:
-                    seen_running = True
-                    stopped_checks = 0
+            _log_line(paths, f"reims-vgpu 启动失败: {err}")
+            _log_line(paths, "=== 回退：改用 vmware-svga（无 GPU 加速）重试一次 ===")
+            set_ok, set_out = _set_graphics(paths, "vmware-svga")
+            if set_ok:
+                ok2, err2 = _run_vm_once(paths)
+                if ok2:
+                    code = 0
                 else:
-                    if not seen_running and time.time() < start_wait:
-                        continue  # 刚启动还没进入 running 状态，多等一会
-                    stopped_checks += 1
-                    if stopped_checks >= 2:
-                        break
-            _log_line(paths, f"=== VM stopped (state={state!r}) ===")
+                    _log_line(paths, f"vmware-svga 回退也失败: {err2}")
+                    _write_last_error(paths, [
+                        "macOS VM failed to start with Reims vGPU, and the vmware-svga fallback also failed.",
+                        f"  reims-vgpu: {err}",
+                        f"  fallback  : {err2}",
+                        "Nested VM / no real GPU cannot run macOS here.",
+                        "Run 'mac2go logs' for details: /var/lib/mac2go/logs/vm-start.log",
+                    ])
+            else:
+                _log_line(paths, f"切换 vmware-svga 失败: {set_out[-300:]}")
+                _write_last_error(paths, [
+                    "macOS VM failed to start with Reims vGPU.",
+                    f"  reims-vgpu: {err}",
+                    "Switching to vmware-svga fallback failed.",
+                    "Run 'mac2go logs' for details: /var/lib/mac2go/logs/vm-start.log",
+                ])
     _log_line(paths, f"=== vm-start exit code={code} ===")
     _close_sway()
     return code
