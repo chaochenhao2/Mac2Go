@@ -20,9 +20,11 @@
 - `Paths`（`src/launcher/mac2go/paths.py`）检测到 `/var/lib/mac2go/shared/.mac2go-ready` 时：
   - `vm_dir` = `shared/Mac2Go/macos`（disk.qcow2 / installer.img / opencore.qcow2 / OVMF）
   - `xdg_data_dir` = `shared/Mac2Go/data`（恢复镜像在 `Mac2Go/data/reims-ctl/installers`）
-  - WiFi/state/logs/缓存仍留在 root ext4 的 `/var/lib/mac2go/`
+  - `settings_dir` = `shared/Mac2Go/config` → `wifi.json` / `state.json` 落在共享 exFAT 上（重刷镜像不丢）；`store.py` 写入时忽略 exFAT 不支持的 chmod
+  - logs/缓存仍留在 root ext4 的 `/var/lib/mac2go/`
   - 虚拟磁盘上限 `--disk-size` 按共享分区剩余空间自动取（`max(24G, min(128G, free-8G))`）
 - 没有共享分区（小盘 / 10G 测试镜像）时自动退化到旧的根分区路径 `/var/lib/mac2go/vms/mac`。
+- 写盘工具 `tools/flash_usb.py`（Windows，需管理员）：默认增量模式 —— 要求目标盘 p1/p2 起止扇区与镜像一致，按 4MiB 读盘、1MiB 对比只写变化块；主 GPT 用镜像的 p1/p2 分区项（同步 PARTUUID 供 root=PARTUUID）并保留额外分区（主 GPT 丢失 p3 项时从盘尾备份 GPT 找回），备份 GPT 同步更新；p3 共享 exFAT 数据区完全不碰（WiFi 配置、恢复镜像、VM 磁盘都在里面）。布局不一致需 `--full` 才整盘重写。
 - `vm_start_main`：`reims-vgpu` 启动失败或 VM 在 8s 内退出 → 自动 `set --graphics vmware-svga` 重试一次；都失败写 `logs/last-error.txt`，`mac2go-session` 在 sway 退出后把摘要打印到 tty1。
 
 ### 启动/诊断日志（2026-12-19 加固）
@@ -94,7 +96,7 @@
 |---|---|
 | `src/launcher/mac2go/__main__.py` | 子命令：tui / vm-start / back / stop / status / logs / doctor |
 | `src/launcher/mac2go/paths.py` | `/var/lib/mac2go` 路径解析、持久性判定 |
-| `src/launcher/mac2go/store.py` | `wifi.json` / `state.json` 原子写入（0600） |
+| `src/launcher/mac2go/store.py` | `wifi.json` / `state.json` 原子写入（0600；共享 exFAT 上忽略 chmod） |
 | `src/launcher/mac2go/tui.py` | curses 组件（中文宽字符安全裁剪/折行、菜单、输入框、信息页） |
 | `src/launcher/mac2go/netwizard.py` | 网络向导全套逻辑 |
 | `src/launcher/mac2go/hwdetect.py` | GPU/IOMMU/vfio/分辨率检测与模式判定 |
@@ -108,6 +110,7 @@
 | `scripts/target-setup.sh` | 在 Arch chroot 里：pacman 安装、mkinitcpio、解包 reims-vgpu 到 `/opt/reims-vgpu`、叠加 rootfs、enable 单元、systemd-boot、fstab |
 | `tools/build.py` | Windows 侧：复制载荷、提取 Alpine 内核、启动 QEMU+WHPX、串口自动化执行 builder-run.sh |
 | `tools/run_test_vm.py` | Windows 侧：OVMF 启动产出镜像，QMP 截屏 + 串口日志 |
+| `tools/flash_usb.py` | Windows 侧（需管理员）：增量写盘 —— 只写变化块、保留共享分区 p3 与 WiFi 配置、同步 GPT p1/p2 项；`--full` 才整盘重写 |
 
 ## 3. 构建依赖（均已缓存在 `D:\_work\reims-cache\`）
 

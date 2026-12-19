@@ -86,16 +86,15 @@ class Paths:
                 self.persistent = False
                 self.note = "未找到持久化分区：本次配置写入临时层，重启后丢失"
 
-        self.wifi_json = self.data_dir / "wifi.json"
-        self.state_json = self.data_dir / "state.json"
         self.logs_dir = self.data_dir / "logs"
         self.config_dir = self.data_dir / "config"
         self.cache_dir = self.data_dir / "cache"
         self.home_dir = self.data_dir / "home"
 
         # 共享 exFAT 分区（/var/lib/mac2go/shared，由 mac2go-data-mount 挂载）：
-        # 如果有，就把 macOS 虚拟磁盘、恢复镜像放到这个 exFAT 分区里，和用户的普通文件在一起，
-        # Windows / macOS 插上移动硬盘也能直接看到并使用剩余空间；否则退化到根分区。
+        # 如果有，就把 macOS 虚拟磁盘、恢复镜像以及 WiFi/状态配置放到这个 exFAT 分区里，
+        # 和用户的普通文件在一起，Windows / macOS 插上移动硬盘也能直接看到并使用剩余空间；
+        # 重刷系统镜像（只写 p1/p2）时 WiFi 等配置不会丢，同时增量写盘也不会碰这个分区。
         share = self.data_dir / "shared"
         self.shared_dir: Path | None = None
         try:
@@ -110,11 +109,16 @@ class Paths:
             self.vm_dir = root / "macos"
             self.xdg_data_dir = root / "data"
             self.installers_dir = self.xdg_data_dir / "reims-ctl" / "installers"
+            self.settings_dir = root / "config"
         else:
             self.vms_dir = self.data_dir / "vms"
             self.vm_dir = self.vms_dir / VM_NAME
             self.xdg_data_dir = self.data_dir / "data"
             self.installers_dir = self.xdg_data_dir / "reims-ctl" / "installers"
+            self.settings_dir = self.data_dir
+
+        self.wifi_json = self.settings_dir / "wifi.json"
+        self.state_json = self.settings_dir / "state.json"
 
         # 给 reims-ctl 用的目录路径（共享 exFAT 上做路径长度填充以避开 socket 限制）
         self.vm_dir_ctl = _ctl_dir_for_reims_ctl(self.vm_dir)
@@ -127,6 +131,7 @@ class Paths:
             self.xdg_data_dir,
             self.cache_dir,
             self.home_dir,
+            self.settings_dir,
         ):
             try:
                 d.mkdir(parents=True, exist_ok=True)
@@ -136,7 +141,7 @@ class Paths:
     @property
     def storage_note(self) -> str:
         if self.shared_dir is not None:
-            return f"共享 exFAT 分区：{self.shared_dir}（macOS 磁盘、恢复镜像与你的普通文件都在这里）"
+            return f"共享 exFAT 分区：{self.shared_dir}（macOS 磁盘、恢复镜像、WiFi 配置与你的普通文件都在这里）"
         return f"未检测到共享 exFAT 分区：macOS 磁盘放在根分区 {self.data_dir}"
 
     @staticmethod

@@ -37,7 +37,11 @@ def _save_json(path: Path, data: Any, mode: int = 0o600) -> None:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-        os.chmod(tmp, mode)
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            # 共享 exFAT 分区不支持 chmod，忽略即可（文件内容照常持久化）
+            pass
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):

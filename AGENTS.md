@@ -66,7 +66,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 关键修复：`/run/mac2go` 无写权限（改用 `$XDG_RUNTIME_DIR/mac2go/launch.json`）；`reims-ctl start` 立即返回导致 sway 被关（改为轮询 VM 状态直到停止）
 - [x] 移动硬盘 / Linux-To-Go 布局（2026-12-19）：
   - 10G 基础镜像 DD 到 ≥32G 移动硬盘后，首次启动 `mac2go-data-mount` 自动在盘尾未分配空间建 exFAT 分区（GPT 分区名 `MAC2GO_SHARE`，**卷标 `MAC2GOSHARE`**——exFAT 卷标上限 11 字符，之前用 MAC2GO_SHARE 12 字符导致 mkfs 失败），挂载到 `/var/lib/mac2go/shared`
-  - 有共享分区时 `Paths` 把 `vm_dir=shared/Mac2Go/macos`、`xdg_data_dir=shared/Mac2Go/data`（恢复镜像在 `reims-ctl/installers`），WiFi/state/logs/缓存仍在 root ext4 的 `/var/lib/mac2go`；普通文件也可放 exFAT 任意位置，Windows/macOS 可直接读写
+  - 有共享分区时 `Paths` 把 `vm_dir=shared/Mac2Go/macos`、`xdg_data_dir=shared/Mac2Go/data`（恢复镜像在 `reims-ctl/installers`）、`settings_dir=shared/Mac2Go/config`（`wifi.json`/`state.json`，重刷镜像不丢），logs/缓存仍在 root ext4 的 `/var/lib/mac2go`；普通文件也可放 exFAT 任意位置，Windows/macOS 可直接读写
   - 虚拟磁盘上限 `--disk-size` 自动按共享分区剩余空间取 `max(24G, min(128G, free-8G))`
   - 小盘/10G 测试镜像无未分配空间时自动退化到根分区路径
   - initramfs 补 `ehci_pci ehci_hcd uhci_hcd ohci_pci exfat`（USB2 移动硬盘可引导）；安装 `exfatprogs`
@@ -86,6 +86,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 - [x] OpenCore 开启内核详细启动 `-v`（用户要求，2026-12-19）：
   - reims-ctl 不暴露该开关，但其子进程 `reims-util opencore` 支持 `--verbose-boot`（自动给 boot-args 追加 `-v`）
   - 新增 `rootfs/usr/local/bin/mac2go-reims-util` 包装脚本（含 `opencore` 参数时追加 `--verbose-boot`，其余透传）；`scripts/target-setup.sh` 把 `/opt/reims-vgpu/bin/reims-util` 改名为 `reims-util.real`，`/opt/reims-vgpu/bin/reims-util` 与 `/usr/bin/reims-util` 软链到包装脚本，并加入 chmod 755 列表
+- [x] WiFi 配置迁移到共享 exFAT + 增量写盘（2026-12-19，用户要求「不要每次刻盘都全部重写，伤 U 盘」「存的 WiFi 没用上」）：
+  - 根因：之前整盘写前 10G 会用镜像的 GPT 覆盖主 GPT（丢 p3 分区项），下次启动 `mac2go-data-mount` 重建/格式化 p3 → 旧恢复镜像丢失要重下；且 `wifi.json` 在 root ext4 被重写清掉
+  - `paths.py`：共享分区存在时 `settings_dir=shared/Mac2Go/config`，`wifi_json`/`state_json` 放这里；`store.py` 的 chmod 捕获 exFAT 不支持的 OSError
+  - 新增 `tools/flash_usb.py`（Windows，管理员）：增量模式要求目标盘 p1/p2 起止扇区与镜像一致；4MiB 读盘、1MiB 对比只写变化块；GPT 用镜像 p1/p2 项替换（同步新 PARTUUID 以匹配 root=PARTUUID）并保留额外分区（主 GPT 丢 p3 项时从盘尾备份 GPT 找回），备份 GPT 同步更新；p3 数据区完全不碰；布局不一致时必须 `--full` 才整盘重写（会抹掉共享分区）
+  - 使用：`python tools/flash_usb.py --disk 1 --image out/mac2go.img --log ... --progress ...`（需提权锁定并卸载目标盘卷）
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
