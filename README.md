@@ -4,7 +4,7 @@
 
 - 虚拟机里按 **`Ctrl + Win + Alt + Shift`** 随时切回 Linux 终端（tty2），再按一次切回 macOS。
 - WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在启动盘里，换电脑也能带着走。
-- **移动硬盘布局**：10G 基础镜像 DD 写入 ≥32G 移动硬盘后，首次启动会自动在盘尾未分配空间创建 **exFAT 共享分区（LABEL=MAC2GO_SHARE）** 并挂到 `/var/lib/mac2go/shared`：
+- **移动硬盘布局**：10G 基础镜像 DD 写入 ≥32G 移动硬盘后，首次启动会自动在盘尾未分配空间创建 **exFAT 共享分区（卷标 LABEL=MAC2GOSHARE，exFAT 卷标最长 11 字符）** 并挂到 `/var/lib/mac2go/shared`：
   - macOS 虚拟磁盘、恢复镜像放在 `MAC2GO_SHARE/Mac2Go/` 里，和你的普通文件同分区
   - Windows / macOS 插上移动硬盘可直接读写该 exFAT 分区放文件
   - 小盘（如 10G 测试镜像）没有多余空间时自动退化到根 ext4，不影响启动

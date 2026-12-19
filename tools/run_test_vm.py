@@ -249,6 +249,8 @@ def main() -> int:
                             "|": "shift+backslash"}
                     for ch in s:
                         code = qmap.get(ch, ch)
+                        if len(ch) == 1 and ch.isupper():
+                            code = "shift+" + ch.lower()
                         if "+" in code:
                             qmp.cmd("send-key", {"keys": [{"type": "qcode", "data": p} for p in code.split("+")],
                                                  "hold-time": 40})

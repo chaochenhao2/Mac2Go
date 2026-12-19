@@ -1,7 +1,7 @@
 #!/bin/bash
 # Mac2Go storage layout:
 #   /var/lib/mac2go           persistent data root (image: root ext4; live: LABEL=MAC2GO_DATA)
-#   /var/lib/mac2go/shared    shared exFAT partition (LABEL=MAC2GO_SHARE):
+#   /var/lib/mac2go/shared    shared exFAT partition (LABEL=MAC2GOSHARE):
 #                             macOS VM disk, recovery image and user's normal files live here;
 #                             Windows / macOS can read/write this partition directly.
 # On first boot from a disk larger than the 10G base image, unallocated tail space (>=2GiB)
@@ -55,10 +55,10 @@ mount_share() {
 format_exfat() {
     dev="$1"
     command -v mkfs.exfat >/dev/null 2>&1 || { echo "mac2go-data: mkfs.exfat missing"; return 1; }
-    if mkfs.exfat -L MAC2GO_SHARE "$dev" >/dev/null 2>&1; then
+    if mkfs.exfat -L MAC2GOSHARE "$dev" >/dev/null 2>&1; then
         return 0
     fi
-    if mkfs.exfat -n MAC2GO_SHARE "$dev" >/dev/null 2>&1; then
+    if mkfs.exfat -n MAC2GOSHARE "$dev" >/dev/null 2>&1; then
         return 0
     fi
     echo "mac2go-data: mkfs.exfat failed on $dev" >&2
@@ -67,10 +67,10 @@ format_exfat() {
 
 find_share_part() {
     # 按 PARTLABEL / 分区名 MA2GO_SHARE 查找（未格式化也可能存在）
-    lsblk -lnp -o NAME,PARTLABEL "$1" 2>/dev/null | awk '$2=="MAC2GO_SHARE"{print $1; exit}'
+    lsblk -lnp -o NAME,PARTLABEL "$1" 2>/dev/null | awk '$2=="MAC2GO_SHARE" || $2=="MAC2GOSHARE"{print $1; exit}'
 }
 
-dev=$(blkid -L MAC2GO_SHARE 2>/dev/null || true)
+dev=$(blkid -L MAC2GOSHARE 2>/dev/null || true)
 if [ -z "$dev" ]; then
     ROOT_DEV=$(findmnt -n -o SOURCE / 2>/dev/null || true)
     DISK=""
@@ -116,8 +116,8 @@ if [ -z "$dev" ]; then
             fi
             # 有文件系统但没标签（例如手动格式化了），补上标签，便于下次按 label 查找
             label=$(blkid -o value -s LABEL "$dev" 2>/dev/null || true)
-            if [ -n "$fstype" ] && [ "$label" != "MAC2GO_SHARE" ]; then
-                command -v exfatlabel >/dev/null 2>&1 && exfatlabel "$dev" MAC2GO_SHARE >/dev/null 2>&1 || true
+            if [ -n "$fstype" ] && [ "$label" != "MAC2GOSHARE" ]; then
+                command -v exfatlabel >/dev/null 2>&1 && exfatlabel "$dev" MAC2GOSHARE >/dev/null 2>&1 || true
             fi
         fi
     fi

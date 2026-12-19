@@ -15,7 +15,7 @@
 - 基础镜像 10G：`vda1` ESP 1G + `vda2` root ext4 9G（GPT 末尾在 10G 处）
 - 用 DD/raw 模式写到更大的移动硬盘后，首次启动 `mac2go-data-mount` 会：
   1. `sgdisk -e` 把备份 GPT 挪到盘尾
-  2. 检测最后一个分区之后的未分配空间（≥2GiB）→ `parted mkpart MAC2GO_SHARE exfat` + `mkfs.exfat -L MAC2GO_SHARE`
+  2. 检测最后一个分区之后的未分配空间（≥2GiB）→ `parted mkpart MAC2GO_SHARE exfat` + `mkfs.exfat -L MAC2GOSHARE`
   3. 挂载到 `/var/lib/mac2go/shared`（`uid=1000,gid=1000,umask=022`），创建 `Mac2Go/macos`、`Mac2Go/data`
 - `Paths`（`src/launcher/mac2go/paths.py`）检测到 `/var/lib/mac2go/shared/.mac2go-ready` 时：
   - `vm_dir` = `shared/Mac2Go/macos`（disk.qcow2 / installer.img / opencore.qcow2 / OVMF）
