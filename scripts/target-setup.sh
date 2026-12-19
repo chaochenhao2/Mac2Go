@@ -14,6 +14,8 @@ sed -i 's/^#Color/Color/' /etc/pacman.conf || true
 # 只保留清华源
 cat > /etc/pacman.d/mirrorlist <<'EOF'
 Server = https://mirrors.tuna.tsinghua.edu.cn/archlinux/$repo/os/$arch
+Server = https://mirrors.ustc.edu.cn/archlinux/$repo/os/$arch
+Server = https://mirrors.aliyun.com/archlinux/$repo/os/$arch
 EOF
 if ! pacman-key --list-keys >/dev/null 2>&1 || [ -z "$(pacman-key --list-keys 2>/dev/null | head -n1)" ]; then
     log "生成 pacman keyring"
