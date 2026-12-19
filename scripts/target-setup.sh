@@ -61,9 +61,20 @@ TOP=$(ls -d /opt/reims-vgpu-* 2>/dev/null | head -n1)
 printf '# Mac2Go 打包：由系统更新，reims-ctl update 不自行编译\nupdate = "sudo pacman -Syu"\n' > /opt/reims-vgpu/packaged.toml
 chmod 644 /opt/reims-vgpu/packaged.toml
 ln -sf /opt/reims-vgpu/bin/reims-ctl /usr/bin/reims-ctl
-[ -e /opt/reims-vgpu/bin/reims-util ] && ln -sf /opt/reims-vgpu/bin/reims-util /usr/bin/reims-util
+# reims-util 换成 Mac2Go 包装脚本：opencore 子命令自动追加 --verbose-boot（内核 -v）
+if [ -e /opt/reims-vgpu/bin/reims-util ] && [ ! -e /opt/reims-vgpu/bin/reims-util.real ]; then
+    mv /opt/reims-vgpu/bin/reims-util /opt/reims-vgpu/bin/reims-util.real
+fi
+if [ -e /opt/reims-vgpu/bin/reims-util.real ]; then
+    ln -sf /usr/local/bin/mac2go-reims-util /opt/reims-vgpu/bin/reims-util
+    ln -sf /usr/local/bin/mac2go-reims-util /usr/bin/reims-util
+elif [ -e /opt/reims-vgpu/bin/reims-util ]; then
+    ln -sf /opt/reims-vgpu/bin/reims-util /usr/bin/reims-util
+fi
 [ -e /opt/reims-vgpu/bin/reims-restore ] && ln -sf /opt/reims-vgpu/bin/reims-restore /usr/bin/reims-restore
-chmod 755 /opt/reims-vgpu/bin/* 2>/dev/null || true
+chmod 755 /opt/reims-vgpu/bin/reims-ctl /opt/reims-vgpu/bin/reims-restore 2>/dev/null || true
+[ -e /opt/reims-vgpu/bin/reims-util.real ] && chmod 755 /opt/reims-vgpu/bin/reims-util.real
+if [ -e /opt/reims-vgpu/bin/reims-util ] && [ ! -L /opt/reims-vgpu/bin/reims-util ]; then chmod 755 /opt/reims-vgpu/bin/reims-util; fi
 
 # 上游要求的内核参数与设备规则
 mkdir -p /usr/lib/modules-load.d /usr/lib/tmpfiles.d /etc/udev/rules.d
@@ -100,7 +111,7 @@ fi
 log "叠加 Mac2Go rootfs 文件"
 cp -a "$ROOTFS"/. /
 # 可执行权限
-for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run; do
+for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util; do
     [ -e "/usr/local/bin/$f" ] && chmod 755 "/usr/local/bin/$f"
 done
 [ -e /usr/local/bin/mac2go-hotkeyd ] && chmod 755 /usr/local/bin/mac2go-hotkeyd

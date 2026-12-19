@@ -1,0 +1,21 @@
+#!/bin/sh
+# Mac2Go：给 reims-util 的 opencore 子命令追加 --verbose-boot，
+# 这样 reims-ctl 生成/更新的 OpenCore 镜像默认带内核 -v（详细启动日志），
+# 卡在苹果 logo 时能看到内核/驱动输出。其余参数与子命令原样透传给真正的 reims-util。
+REAL=/opt/reims-vgpu/bin/reims-util.real
+if [ ! -x "$REAL" ]; then
+    REAL=/opt/reims-vgpu/bin/reims-util
+fi
+has_opencore=0
+has_verbose=0
+for a in "$@"; do
+    if [ "$a" = "opencore" ]; then
+        has_opencore=1
+    elif [ "$a" = "--verbose-boot" ]; then
+        has_verbose=1
+    fi
+done
+if [ "$has_opencore" = 1 ] && [ "$has_verbose" = 0 ]; then
+    exec "$REAL" "$@" --verbose-boot
+fi
+exec "$REAL" "$@"

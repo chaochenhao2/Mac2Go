@@ -40,6 +40,12 @@
 - 修复（`paths.py` 的 `_ctl_dir_for_reims_ctl` → `Paths.vm_dir_ctl`）：仅传给 `reims-ctl create --dir` 的路径在共享 exFAT 时用 `/./` 填充到 ≥ 91 字节（如 `/var/lib/mac2go/shared/Mac2Go/./.../macos`），路径仍解析到同一目录；TUI 展示和本程序内部仍用干净的 `paths.vm_dir`。注册表（vms.toml）原样保存该填充路径，reims-ctl 读取时不会去掉 `/./`。
 - QEMU 冒烟验证（24G 模拟共享盘 + nested KVM）：向导完整建 VM 后按 Enter，QEMU 在共享 exFAT 上成功启动并保持 `running`，`vm-start.log` 无 EPERM；测试机仅有 llvmpipe，画面为黑屏属预期。
 
+### OpenCore 内核详细启动（-v）
+
+- 需求：卡在苹果 logo 时能看到内核/驱动输出。reims-util 的 `opencore` 子命令支持 `--verbose-boot`（自动给 boot-args 追加 `-v`），但 reims-ctl 调用它时不暴露该开关。
+- 实现：`rootfs/usr/local/bin/mac2go-reims-util` 包装脚本透传所有参数，仅当参数里含 `opencore` 子命令且未带 `--verbose-boot` 时在末尾追加 `--verbose-boot`；`scripts/target-setup.sh` 将 `/opt/reims-vgpu/bin/reims-util` 改名为 `reims-util.real`，把 `/opt/reims-vgpu/bin/reims-util` 与 `/usr/bin/reims-util` 都软链到包装脚本。
+- 效果：reims-ctl create / update-opencore / start 中任何重生成 OpenCore 镜像的路径都会经过包装脚本，镜像默认带 `-v`；非 `opencore` 子命令（installer 下载等）行为不变。
+
 启动链：
 
 1. UEFI → systemd-boot → `vmlinuz-linux`（Arch 7.3.x）+ `initramfs-linux.img`（含 USB/NVMe/SATA/文件系统驱动，不带 autodetect，便于到处插）

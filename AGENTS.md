@@ -83,6 +83,9 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
     - 修复（`paths.py`）：`_ctl_dir_for_reims_ctl` / `Paths.vm_dir_ctl`，共享 exFAT 时给 `reims-ctl create --dir` 的路径用 `/./` 填充到 ≥ 91 字节（`<dir>/qmp.sock` ≥ 100），TUI 与内部仍用干净 `paths.vm_dir`；验证 reims-ctl 读取 vms.toml 不会规范化掉 `/./`
     - 注：U 盘 p3 旧数据（recovery dmg/installer）仍在，新 root 无 vms.toml 时 inspect_vm 按 stale 清理 `macos` 目录并重建 VM（recovery dmg 位于 data/installers 会被复用）
     - QEMU 冒烟验证（`ext-test.qcow2` 24G 模拟共享盘，nested KVM）：完整向导走通（wired 自动、下载恢复镜像 961MB、转换 installer.img 2.7GB、建 VM）；按 Enter 后 `vm-start.log` 显示 `mac: started; keeping the session alive until the VM stops`，`mac2go status` 显示 `mac: running (pid 694)`，不再有 QMP socket EPERM；`reims-ctl show` 的 directory 为 `/./` 填充路径。测试机只有 llvmpipe，画面黑但 VM 保持运行；真机 GPU 实测交给用户
+- [x] OpenCore 开启内核详细启动 `-v`（用户要求，2026-12-19）：
+  - reims-ctl 不暴露该开关，但其子进程 `reims-util opencore` 支持 `--verbose-boot`（自动给 boot-args 追加 `-v`）
+  - 新增 `rootfs/usr/local/bin/mac2go-reims-util` 包装脚本（含 `opencore` 参数时追加 `--verbose-boot`，其余透传）；`scripts/target-setup.sh` 把 `/opt/reims-vgpu/bin/reims-util` 改名为 `reims-util.real`，`/opt/reims-vgpu/bin/reims-util` 与 `/usr/bin/reims-util` 软链到包装脚本，并加入 chmod 755 列表
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
