@@ -112,11 +112,36 @@ def cmd_doctor() -> int:
     return 0 if ok_all else 1
 
 
+def _log_tui_exception() -> None:
+    import traceback
+    try:
+        d = Paths().logs_dir
+        d.mkdir(parents=True, exist_ok=True)
+        with open(d / "tui-crash.log", "a", encoding="utf-8") as f:
+            f.write(f"\n==== {time.strftime('%F %T')} ====\n")
+            traceback.print_exc(file=f)
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else "tui"
     if cmd == "tui":
-        wizard.run_tui()
+        try:
+            wizard.run_tui()
+        except Exception:
+            _log_tui_exception()
+            # 异常时保持 foot 窗口不立刻关闭，把堆栈显示在屏幕上方便排查
+            import traceback
+            traceback.print_exc()
+            print("\n\n[Mac2Go] 启动器异常，详情已写入 /var/lib/mac2go/logs/tui-crash.log")
+            print("按回车关闭此窗口。")
+            try:
+                input()
+            except Exception:
+                time.sleep(20)
+            return 1
         return 0
     if cmd == "vm-start":
         return vmm.vm_start_main()

@@ -54,7 +54,16 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 ## 当前进度（随做随更）
 
 - [x] 调研上游与 Reims OS profile；恢复分享对话上下文
-- [ ] 下载 `reims-vgpu-linux-x86_64.tar.gz`（`D:\_work\reims-cache\`）与 Arch ISO
-- [ ] 编写启动器 / 热键 / rootfs / 构建脚本
-- [ ] QEMU 冒烟测试（无 GPU 时用 llvmpipe 至少跑通启动与 TUI）
-- [ ] 真机 U 盘测试（交给用户）
+- [x] 下载依赖：`alpine-virt.iso`（68MB，构建机）、`archlinux-bootstrap.tar.zst`（128MB）、`reims-vgpu-2026-12-17.85d71eb-linux-x86_64.tar.gz`（254MB）、`bundled/` 三件 OpenCore/OcBinaryData/OVMF（共 23MiB，SHA-256 校验）
+- [x] 启动器 / 热键守护 / rootfs 叠加层 / QEMU 无 WSL 构建流水线（`python tools/build.py --fresh --size 10G`，约 2.5 分钟产出 `out/mac2go.img`）
+- [x] QEMU+OVMF 冒烟测试通过（`python tools/run_test_vm.py`）：
+  - UEFI→systemd-boot→Arch 7.3.9→sway+foot 中文 TUI
+  - 有线插线自动倒计时→NetworkManager DHCP→ping 通外网
+  - 硬件检测（virtio GPU / llvmpipe / IOMMU 判断）
+  - 启动分区磁盘检测三种状态（fresh / installer / installed）界面正确
+  - 首次创建：Apple 恢复镜像下载（可断点续传）→ 本地 OpenCore 构建（内置缓存，不联网）→ 建盘 → 「准备启动」页
+  - 热键 `Ctrl+Win+Alt+Shift` 成功切到 tty2（root 终端 + `mac2go logs`）
+  - 关键修复：`/run/mac2go` 无写权限（改用 `$XDG_RUNTIME_DIR/mac2go/launch.json`）；`reims-ctl start` 立即返回导致 sway 被关（改为轮询 VM 状态直到停止）
+- [ ] 最终镜像重建 + 真机（Ryzen 7 H 255 + Radeon 780M）U 盘启动实测（交给用户）
+- [ ] 直通（AMD 独显）分支在独显机器上验证
+- 注意：当前 `out/mac2go.img` 是 10G 测试镜像，只够到 macOS 恢复界面；装完整 macOS 需要 30–40G（做 U 盘时用更大 `--size` 或自动建 MAC2GO_DATA 分区）

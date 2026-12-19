@@ -16,7 +16,10 @@ from . import reimsctl
 from . import tui
 from .netwizard import priv, run_cmd
 
-LAUNCH_FILE = "/run/mac2go/launch.json"
+def _launch_file() -> Path:
+    """启动参数文件放在当前用户可写的 runtime 目录（liveuser 不能写 /run/mac2go）。"""
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "mac2go"
+    return base / "launch.json"
 
 
 # ---------------------------------------------------------------- 宿主机准备
@@ -276,14 +279,18 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
 # ---------------------------------------------------------------- 启动
 
 def write_launch(payload: dict) -> None:
-    p = Path(LAUNCH_FILE)
+    p = _launch_file()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
 
 
 def read_launch() -> dict:
     try:
-        return json.loads(Path(LAUNCH_FILE).read_text(encoding="utf-8"))
+        return json.loads(_launch_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {"mode": "vgpu"}
 
@@ -292,7 +299,12 @@ def spawn_vm(paths) -> None:
     """从 TUI 里把虚拟机启动交给 sway 会话（独立于 foot 进程）。"""
     sway_sock = os.environ.get("SWAYSOCK")
     if sway_sock and shutil.which("swaymsg"):
-        rc, out = run_cmd(["swaymsg", "exec", "/usr/local/bin/mac2go vm-start"], timeout=10)
+        # 尽量把 user dbus 地址传给 sway 的子进程，让 reims-ctl 能把 QEMU 放进 systemd 用户 scope
+        bus = f"/run/user/{os.getuid()}/bus"
+        cmd = "/usr/local/bin/mac2go vm-start"
+        if os.path.exists(bus):
+            cmd = f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus} {cmd}"
+        rc, out = run_cmd(["swaymsg", "exec", cmd], timeout=10)
         if rc == 0:
             return
     # 没有 sway（调试场景）直接后台起
@@ -312,6 +324,17 @@ def _close_sway() -> None:
         run_cmd(["swaymsg", "exit"], timeout=10)
 
 
+def _vm_state(paths) -> str:
+    rc, out = reimsctl.run_ctl(["show", pth.VM_NAME], paths, timeout=20)
+    if rc != 0:
+        return ""
+    for line in out.splitlines():
+        m = re.match(r"^\s*state\s+(.+?)\s*$", line)
+        if m:
+            return m.group(1).strip().lower()
+    return ""
+
+
 def vm_start_main() -> int:
     paths = pth.Paths()
     payload = read_launch()
@@ -328,6 +351,28 @@ def vm_start_main() -> int:
         code = rc
         if rc != 0:
             _log_line(paths, f"reims-ctl start 失败: {out[-2000:] if out else ''}")
+        else:
+            # reims-ctl start 在 QEMU 启动后就返回；这里必须保持 sway（以及 QEMU 的窗口）
+            # 存活，直到虚拟机真正停止，否则会立刻把 macOS 窗口关掉。
+            _log_line(paths, "mac: started; keeping the session alive until the VM stops ...")
+            seen_running = False
+            stopped_checks = 0
+            state = ""
+            start_wait = time.time() + 30
+            while True:
+                time.sleep(2)
+                state = _vm_state(paths)
+                running = ("running" in state) or ("pid" in state)
+                if running:
+                    seen_running = True
+                    stopped_checks = 0
+                else:
+                    if not seen_running and time.time() < start_wait:
+                        continue  # 刚启动还没进入 running 状态，多等一会
+                    stopped_checks += 1
+                    if stopped_checks >= 2:
+                        break
+            _log_line(paths, f"=== VM stopped (state={state!r}) ===")
     _log_line(paths, f"=== vm-start exit code={code} ===")
     _close_sway()
     return code

@@ -1,22 +1,23 @@
-# tty2（Linux 终端）：打印可用命令提示
+# tty2（Linux 终端）：打印可用命令提示（Linux 控制台字体没有中文，这里用 ASCII）
 if [ "$(tty)" = "/dev/tty2" ] && [ -z "${MAC2GO_TTY2_SHOWN:-}" ]; then
     export MAC2GO_TTY2_SHOWN=1
     cat <<'EOF'
 
 ============================================================
- Mac2Go — Linux 终端 (tty2)
+ Mac2Go - Linux terminal (tty2)
 
-   macOS 在 tty1 全屏运行（按 Ctrl+Win+Alt+Shift 切过去）
+   macOS runs fullscreen on tty1.
+   Press Ctrl+Win+Alt+Shift again to switch back.
 
-   mac2go back     回到 macOS 画面 (tty1)
-   mac2go stop     强制关闭 macOS 虚拟机
-   mac2go eject    安装完 macOS 后弹出恢复镜像（下次直接启动已装好的系统）
-   mac2go status   查看虚拟机 / 网络状态
-   mac2go logs     查看启动日志
-   mac2go doctor   自检（reims-ctl / KVM / Vulkan / 网络）
-   reims-ctl show mac   查看虚拟机详情（disk / installer / 状态）
+   mac2go back     return to the macOS screen (tty1)
+   mac2go stop     force power off the macOS VM
+   mac2go eject    eject recovery installer after macOS is installed
+   mac2go status   show VM / network status
+   mac2go logs     show startup logs
+   mac2go doctor   self-check (reims-ctl / KVM / Vulkan / network)
+   reims-ctl show mac   VM details (disk / installer / state)
 
-   配置文件 / WiFi 密码保存在：/var/lib/mac2go/
+   Persistent data: /var/lib/mac2go/  (WiFi config, VM disk)
 ============================================================
 EOF
 fi

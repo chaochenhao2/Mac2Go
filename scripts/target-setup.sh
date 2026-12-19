@@ -145,7 +145,7 @@ cat > /boot/loader/entries/arch.conf <<EOF
 title   Mac2Go (Arch Linux)
 linux   /vmlinuz-linux
 initrd  /initramfs-linux.img
-options root=PARTUUID=$PART_ROOT rw rootfstype=ext4 quiet loglevel=3 console=tty0 console=ttyS0,115200
+options root=PARTUUID=$PART_ROOT rw rootfstype=ext4 quiet loglevel=3 console=tty0
 EOF
 [ -f /boot/vmlinuz-linux ] && [ -f /boot/initramfs-linux.img ] || { echo "内核或 initramfs 缺失" >&2; ls -la /boot >&2; exit 1; }
 ls -la /boot /boot/loader/entries

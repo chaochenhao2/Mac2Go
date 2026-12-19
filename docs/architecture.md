@@ -44,7 +44,8 @@
      - vCPU / 内存按本机自动取（`sizing()`，可 `MAC2GO_VM_CPUS`/`MAC2GO_VM_MEMORY` 覆盖）
      - 装完系统后在 tty2 执行 `mac2go eject` 弹出恢复镜像，下次启动即直接进入已安装的 macOS
    - **启动**：写 `/run/mac2go/launch.json`，`swaymsg exec /usr/local/bin/mac2go vm-start`，然后 TUI 退出 → foot 关闭 → QEMU 无边框窗口铺满屏幕
-6. `mac2go vm-start`：前台运行 `reims-ctl start mac`（QEMU 在 systemd 用户 scope 里），日志写 `/var/lib/mac2go/logs/vm-start.log`；QEMU 退出后 `swaymsg exit`，sway 结束会回到 tty1 登录 shell
+6. `mac2go vm-start`：运行 `reims-ctl start mac`（注意：该命令在 QEMU 启动后立即返回，所以随后每 2 秒轮询 `reims-ctl show mac` 的 `state` 直到虚拟机停止，期间保持 sway/QEMU 窗口存活），日志写 `/var/lib/mac2go/logs/vm-start.log`；虚拟机停止后 `swaymsg exit`，sway 结束会回到 tty1 登录 shell
+   - 启动参数文件写在 `$XDG_RUNTIME_DIR/mac2go/launch.json`（liveuser 不能写 `/run/mac2go`）
 7. 热键守护 `mac2go-hotkeyd`（C，静态 musl 二进制）：
    - 扫描 `/dev/input/event*`，挑出键盘（有 KEY_A..KEY_Z/ENTER/SPACE，无 ABS_X；排除自己的 uinput 设备），`EVIOCGRAB` 抢占
    - 把 EV_KEY/EV_SYN/EV_MSC 原样写入 `/dev/uinput` 虚拟键盘，Wayland/QEMU 照常收到输入
