@@ -244,7 +244,7 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
 
     if state.kind == "importable":
         action = "import"
-        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir),
+        cmd = ["create", pth.VM_NAME, "--dir", paths.vm_dir_ctl,
                "--disk", state.disk, "--disk-mode", "in-place"]
         opencore = paths.vm_dir / "opencore.qcow2"
         ovmf = paths.vm_dir / "OVMF_CODE.fd"
@@ -262,7 +262,7 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
     elif state.kind == "fresh":
         action = "fresh"
         disk_gb = _vm_disk_size_gb(paths)
-        cmd = ["create", pth.VM_NAME, "--dir", str(paths.vm_dir), "--macos", "tahoe",
+        cmd = ["create", pth.VM_NAME, "--dir", paths.vm_dir_ctl, "--macos", "tahoe",
                "--disk-size", f"{disk_gb}G"] + \
               _vm_create_args(cpus, memory, resolution, graphics)
         ui.busy(step, "准备 macOS 虚拟机",

@@ -39,6 +39,24 @@ def is_root_writable() -> bool:
     return False
 
 
+def _ctl_dir_for_reims_ctl(vm_dir: Path) -> str:
+    """传给 reims-ctl `--dir` 的 VM 目录路径。
+
+    reims-ctl 在 Linux 上会把 QMP socket 放在 VM 目录里（`<dir>/qmp.sock`，仅当该路径
+    不足 100 字节）；但共享 exFAT 分区不支持 Unix socket（QEMU -qmp bind 会 EPERM）。
+    把路径用 `/./` 填充到 >= 100 字节后，reims-ctl 会改用 XDG_RUNTIME_DIR（tmpfs）下
+    的哈希 .qmp socket，而路径本身仍解析到同一个目录。
+    """
+    raw = str(vm_dir)
+    if len(raw) + len("/qmp.sock") >= 100:
+        return raw
+    parent, _, name = raw.rpartition("/")
+    pad = ""
+    while len(parent + pad + "/" + name) + len("/qmp.sock") < 100:
+        pad += "/."
+    return parent + pad + "/" + name
+
+
 class Paths:
     """一次解析好所有路径；在程序启动时调用一次，之后全局复用。"""
 
@@ -97,6 +115,9 @@ class Paths:
             self.vm_dir = self.vms_dir / VM_NAME
             self.xdg_data_dir = self.data_dir / "data"
             self.installers_dir = self.xdg_data_dir / "reims-ctl" / "installers"
+
+        # 给 reims-ctl 用的目录路径（共享 exFAT 上做路径长度填充以避开 socket 限制）
+        self.vm_dir_ctl = _ctl_dir_for_reims_ctl(self.vm_dir)
 
         for d in (
             self.logs_dir,

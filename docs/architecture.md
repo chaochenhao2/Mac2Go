@@ -33,6 +33,12 @@
 - `_vm_state` 解析 `reims-ctl show` 的 `state` 字段（`running (pid N)` / `paused` 视为运行中）
 - 启动失败时 `last-error.txt` 附带 KVM / udmabuf / `reims-ctl gpus` 摘要；`mac2go logs` 显示 tui.log、vm-start.log、last-error.txt 与崩溃日志
 
+### 共享 exFAT 上的 QMP socket（2026-12-19 真机日志定位）
+
+- 真机 U 盘日志：QEMU 启动即失败，`bind(unix:/var/lib/mac2go/shared/Mac2Go/macos/qmp.sock): Operation not permitted`。原因是 reims-ctl 在 Linux 上会优先把 QMP socket 放在 VM 目录里（`<dir>/qmp.sock`，仅当该路径 < 100 字节），而内核 exFAT 不支持 Unix socket。
+- reims-ctl 自带规避逻辑：当 `<dir>/qmp.sock` 路径长度 ≥ 100 字节时，改用 `XDG_RUNTIME_DIR`（tmpfs）下按目录哈希命名的 `<hash>.qmp`。
+- 修复（`paths.py` 的 `_ctl_dir_for_reims_ctl` → `Paths.vm_dir_ctl`）：仅传给 `reims-ctl create --dir` 的路径在共享 exFAT 时用 `/./` 填充到 ≥ 91 字节（如 `/var/lib/mac2go/shared/Mac2Go/./.../macos`），路径仍解析到同一目录；TUI 展示和本程序内部仍用干净的 `paths.vm_dir`。注册表（vms.toml）原样保存该填充路径，reims-ctl 读取时不会去掉 `/./`。
+
 启动链：
 
 1. UEFI → systemd-boot → `vmlinuz-linux`（Arch 7.3.x）+ `initramfs-linux.img`（含 USB/NVMe/SATA/文件系统驱动，不带 autodetect，便于到处插）

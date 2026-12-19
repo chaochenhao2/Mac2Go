@@ -77,7 +77,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - UEFI 引导、TUI、WiFi 向导、硬件检测、共享 exFAT 分区（`MAC2GOSHARE`）自动创建+挂载、下载 recovery (960MB) 与转换 installer.img (2.5GB)、OpenCore 构建全部成功；VM 目录确实落在共享分区 `/var/lib/mac2go/shared/Mac2Go/macos`
   - 问题：点「准备启动」后没有日志就退回 tty1 shell；且随后 `reboot` 卡住、强制断电导致 ext4 journal recovery。已从 U 盘只读解析日志确认 logs 目录为空（vm-start 可能根本没写日志/日志因断电丢失）
   - 加固：新增 `/usr/local/bin/mac2go-vm-run` 包装脚本（先日志、设 dbus、exec vm-start）、`tui.log` 记录「准备启动」按键与 spawn、所有日志 O_SYNC、vm-start 异常落盘、失败附 KVM/udmabuf/gpus 诊断、`_vm_state` 按 `reims-ctl show` 的 state 字段判断
-  - 待办：用新镜像重写 U 盘再测；注意 10G raw 写入只覆盖前 10G，p3 exFAT 数据仍在但新 root 丢了 vms.toml 会重新创建 VM（需重新下载恢复镜像）
+  - 复测（2026-12-19，重写 U 盘后，只覆盖前 10G，p3 exFAT 保留）：新日志落盘成功，`logs/last-error.txt` + `vm-start.log` 显示真正原因：
+    - `start failed: QEMU failed to start`，`bind(unix:/var/lib/mac2go/shared/Mac2Go/macos/qmp.sock): Operation not permitted`
+    - 真因：reims-ctl 在 Linux 上把 QMP socket 放 VM 目录里（路径 <100 字节时），内核 exFAT 不支持 Unix socket；路径 ≥100 字节时 reims-ctl 会改用 `XDG_RUNTIME_DIR` 下的哈希 `.qmp`（tmpfs）
+    - 修复（`paths.py`）：`_ctl_dir_for_reims_ctl` / `Paths.vm_dir_ctl`，共享 exFAT 时给 `reims-ctl create --dir` 的路径用 `/./` 填充到 ≥ 91 字节（`<dir>/qmp.sock` ≥ 100），TUI 与内部仍用干净 `paths.vm_dir`；验证 reims-ctl 读取 vms.toml 不会规范化掉 `/./`
+    - 注：U 盘 p3 旧数据（recovery dmg/installer）仍在，新 root 无 vms.toml 时 inspect_vm 按 stale 清理 `macos` 目录并重建 VM（recovery dmg 位于 data/installers 会被复用）
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
