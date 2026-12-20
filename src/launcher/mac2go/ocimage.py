@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-PATCH_VERSION = "2"
+PATCH_VERSION = "3"
 
 ESP_TYPE_GUID = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
 
@@ -65,6 +65,22 @@ OC_PATCHES = [
         "MinKernel": "21.0.0",
         "Replace": bytes.fromhex("00000000000000669066906690"),
         "ReplaceMask": bytes.fromhex("00000000000000ffffffffffff"),
+        "Skip": 0,
+    },
+    {
+        "Arch": "x86_64",
+        "Base": "",
+        "Comment": "CaseySJ | probeBusGated | Disable 10 bit tags | 26.0+ (Mac2Go)",
+        "Count": 1,
+        "Enabled": True,
+        "Find": bytes.fromhex("e0117340"),
+        "Identifier": "com.apple.iokit.IOPCIFamily",
+        "Limit": 0,
+        "Mask": bytes.fromhex("f0fffff0"),
+        "MaxKernel": "25.99.99",
+        "MinKernel": "25.0.0",
+        "Replace": bytes.fromhex("00000200"),
+        "ReplaceMask": bytes.fromhex("00000f00"),
         "Skip": 0,
     },
     {
@@ -446,7 +462,7 @@ def ensure_patched_opencore(paths) -> bool:
     _log(paths, f"opencore.qcow2 已重新转为 raw: opencore-mac2go.img（补丁版本 {PATCH_VERSION}）")
 
     try:
-        msg = patch_raw_image(raw_path)
+        msg = patch_raw_image(raw_path, extra_boot_arg="debug=0x100")
         _log(paths, msg)
     except Exception as exc:
         _log(paths, f"OpenCore 补丁失败: {exc!r}")
