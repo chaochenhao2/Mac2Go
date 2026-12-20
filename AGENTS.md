@@ -112,6 +112,8 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 新增 `reimsctl.ensure_registry`：共享分区已有 `macos/vm.toml` 但注册表缺失时自动补 `[[vm]] name="mac" dir=<填充路径>`，不再当空盘重建；`inspect_vm` 开头调用
   - 新增自动启动（`wizard.py`）：`inspect_vm` 得到 installed/installer/importable 且 `state.json` 有 `last_mode` + `last_resolution` 时，显示 3 秒倒计时页（不按任意键则自动继续；按任意键才进设置向导）→ `_auto_net` 静默连有线或已保存 WiFi（失败不阻塞）→ `ensure_vm` → 直接全屏启动；`MAC2GO_WIZARD=1` 可强制走交互向导
   - 自动网络日志写 `/var/lib/mac2go/logs/net.log`
+  - 精简 TUI（2026-12-20，用户反馈 Enter 太多）：默认走「快速流程」（`_fast_boot`）：启动只显示 2 秒欢迎/状态页（不按键自动继续；按任意键才进完整设置向导），硬件每 boot 自动检测（换电脑自动适配分辨率/模式并更新 state.json），网络自动（已连接/有线/已保存 WiFi 自动连；都不行才弹 WiFi 选择列表），之后直接 `ensure_vm` → 全屏启动；跳过欢迎/硬件/检测/准备启动页。首次使用同样无多余 Enter（仅选网络/输密码）。`netwizard` 连接成功即直接返回，不再要求按 Enter 继续；自动流程对已保存 WiFi 先扫描可见性，避免不在范围内白等超时；`ensure_vm` 失败页可按 N 重新选网
+  - `_vm_disk_size_gb` 修正：不再强制 ≥24G 而超物理可用空间，改为 `max(8, min(128, free-4))`；29G U 盘实测 p3 可用仅约 16G，Tahoe 装完需 ≥40G
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）

@@ -173,3 +173,10 @@ python tools/run_test_vm.py --seconds 80
 - 若共享分区已有 `Mac2Go/macos/vm.toml` 但注册表缺失（例如从旧镜像升级首次启动），`reimsctl.ensure_registry` 自动补写 `[[vm]] name="mac" dir=...`（路径保持 `/./` 填充），不再把已有 VM 当 `stale` 清掉重建。
 - 自动启动：已有 VM（installed/installer/importable）且 `state.json` 里有 `last_mode`/`last_resolution` 时，TUI 只显示 3 秒倒计时（期间按任意键可进设置向导），随后静默联网（有线优先，否则尝试最多 2 个已保存 WiFi）、确保 VM 设置并直接全屏启动；`MAC2GO_WIZARD=1` 可强制交互向导。首次装完之前仍走完整向导。
 - 恢复安装点「重新安装 macOS → 继续 → 正在载入安装信息」后重启是正常阶段（OpenCore 会第二次启动进入安装器），不要断电，等待它继续。
+
+## 4.2 最省按键的启动流程（2026-12-20）
+
+- 默认走 `_fast_boot`：2 秒信息页（无按键自动继续；按任意键才进入完整设置向导）→ 自动检测硬件（换电脑自动适配分辨率/模式，结果写回 state.json）→ `_fast_net`（已激活连接/有线/IP 地址直接使用；否则扫描附近 WiFi，仅尝试可见的已保存 WiFi，失败才弹 `wifi_picker` 选择列表；输完密码连上即自动继续）→ `ensure_vm` → 全屏启动。首次使用也只多一步选网络，不再逐页按 Enter。
+- 完整交互向导仍保留：在 2 秒信息页按任意键，或 `MAC2GO_WIZARD=1`。
+- 完整向导里连接 WiFi/有线成功后也直接继续，不再要求按 Enter；`S` 仍可跳过网络。
+- `ensure_vm` 失败页支持 R 重试 / N 重新选网 / Q 退出；虚拟磁盘大小按 `max(8, min(128, free-4))` 计算，避免超过物理剩余空间。

@@ -356,16 +356,15 @@ def _wired_flow(ui: tui.UI, iface: str, has_wifi: bool) -> tuple[str, Optional[N
         ui.busy("1/3 网络", "有线连接", f"正在通过 {iface} 获取 IP 地址…")
         ok, msg = connect_wired(iface)
         online = ok and is_online()
-        lines = [msg, f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要认证或网线未通外网）'}"]
-        if not ok:
-            lines.insert(0, "有线连接失败")
-        hints = "Enter 继续   R 重试" + ("   W 改用无线" if has_wifi else "") + "   S 跳过网络"
-        key = ui.message("1/3 网络", "有线连接", lines, hints=hints,
-                         tone=tui.C_OK if ok else tui.C_ERR)
+        if ok:
+            # 连上就直接继续，不再要求按 Enter
+            return ("done", NetResult("wired", iface=iface, online=online, detail=msg))
+        lines = ["有线连接失败", msg,
+                 f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要认证或网线未通外网）'}"]
+        hints = "Enter/R 重试" + ("   W 改用无线" if has_wifi else "") + "   S 跳过网络"
+        key = ui.message("1/3 网络", "有线连接", lines, hints=hints, tone=tui.C_ERR)
         if key in ("\n", "\r", curses_key_enter()):
-            if ok:
-                return ("done", NetResult("wired", iface=iface, online=online, detail=msg))
-            # 失败状态下按 Enter 等同重试
+            continue
         if key in ("r", "R"):
             continue
         if key in ("w", "W") and has_wifi:
@@ -499,16 +498,16 @@ def _wifi_flow(ui: tui.UI, store: Store, iface: str) -> tuple[str, Optional[NetR
             ui.busy("1/3 网络", "连接 WiFi", f"正在连接 {ssid} …")
             ok, msg = connect_wifi(iface, ssid, psk, hidden=hidden)
             online = ok and is_online()
-            tone = tui.C_OK if ok else tui.C_ERR
-            lines = [f"网络：{ssid}", msg,
-                     f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要网页认证）'}"]
-            key = ui.message("1/3 网络", "连接 WiFi", lines,
-                             hints="Enter 继续   P 重新输入密码   R 重试", tone=tone)
-            if ok and key in ("\n", "\r", curses_key_enter()):
+            if ok:
+                # 连上就直接继续，不再要求按 Enter
                 store.save_wifi(ssid, psk or "", hidden=hidden,
                                 security=entry.get("security", ""), iface=iface)
                 store.update_state(last_net="wifi", last_ssid=ssid, last_iface=iface)
                 return ("done", NetResult("wifi", iface=iface, ssid=ssid, online=online, detail=msg))
+            lines = [f"网络：{ssid}", msg,
+                     f"互联网连通性：{'正常 ✔' if online else '未检测到（可能需要网页认证）'}"]
+            key = ui.message("1/3 网络", "连接 WiFi 失败", lines,
+                             hints="Enter 重试   P 重新输入密码   Esc 返回列表", tone=tui.C_ERR)
             if key in ("p", "P"):
                 psk = _ask_password(ui, ssid)
                 if psk is None:
@@ -556,20 +555,32 @@ def _manual_wifi(ui: tui.UI, store: Store, iface: str) -> Optional[tuple[str, Ne
         ui.busy("1/3 网络", "连接 WiFi", f"正在连接隐藏网络 {ssid} …")
         ok, msg = connect_wifi(iface, ssid, psk, hidden=True)
         online = ok and is_online()
-        lines = [f"网络：{ssid}（隐藏）", msg,
-                 f"互联网连通性：{'正常 ✔' if online else '未检测到'}"]
-        key = ui.message("1/3 网络", "连接 WiFi", lines,
-                         hints="Enter 继续   R 重试   Esc 返回列表",
-                         tone=tui.C_OK if ok else tui.C_ERR)
-        if ok and key in ("\n", "\r", curses_key_enter()):
+        if ok:
             store.save_wifi(ssid, psk, hidden=True, security="", iface=iface)
             store.update_state(last_net="wifi", last_ssid=ssid, last_iface=iface)
             return ("done", NetResult("wifi", iface=iface, ssid=ssid, online=online, detail=msg))
+        lines = [f"网络：{ssid}（隐藏）", msg,
+                 f"互联网连通性：{'正常 ✔' if online else '未检测到'}"]
+        key = ui.message("1/3 网络", "连接 WiFi 失败", lines,
+                         hints="Enter/R 重试   Esc 返回列表", tone=tui.C_ERR)
         if key in ("\x1b",):
             return None
         if key in ("r", "R", "\n", "\r", curses_key_enter()):
             continue
         return None
+
+
+def wifi_picker(ui: tui.UI, store: Store, iface: str = "") -> NetResult:
+    """直接打开 WiFi 选择列表（自动流程里已保存网络连不上、需要用户重新选时用）。"""
+    if not iface:
+        names = [w["name"] for w in classify_interfaces()["wireless"]]
+        if not names:
+            return NetResult("none")
+        iface = names[0]
+    while True:
+        action, res = _wifi_flow(ui, store, iface)
+        if res is not None:
+            return res
 
 
 def run(ui: tui.UI, store: Store, paths) -> NetResult:

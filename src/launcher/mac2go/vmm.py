@@ -215,7 +215,8 @@ def _vm_disk_size_gb(paths) -> int:
         free_gb = shutil.disk_usage(paths.vm_dir).free / (1024 ** 3)
     except OSError:
         free_gb = 32.0
-    return max(24, min(128, int(free_gb - 8)))
+    # 不超过实际可用空间；上限 128G（Tahoe 完整安装至少需要约 40G 可用空间）
+    return max(8, min(128, int(free_gb - 4)))
 
 
 def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]:
