@@ -11,6 +11,7 @@
   - 小盘（如 10G 测试镜像）没有多余空间时自动退化到根 ext4，不影响启动
 - **增量写盘**：`python tools/flash_usb.py --disk 1` 只在 U 盘上写与镜像不同的块（保留共享分区、WiFi 配置与其它分区），不再每次整盘重写，保护 U 盘。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
+- OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。
 - 全程不依赖 WSL。
 
 > 说明：本项目只是把开源上游（[steelbrain/reims-vgpu](https://github.com/steelbrain/reims-vgpu)、Arch Linux 等）组装成一个开箱即用的随身系统。macOS 的 EULA 不允许在非 Apple 硬件上运行，本项目仅供技术研究与学习；macOS 安装介质由 Apple 官方服务器下载，本项目不分发任何 Apple 二进制。
