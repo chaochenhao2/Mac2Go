@@ -91,6 +91,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - `paths.py`：共享分区存在时 `settings_dir=shared/Mac2Go/config`，`wifi_json`/`state_json` 放这里；`store.py` 的 chmod 捕获 exFAT 不支持的 OSError
   - 新增 `tools/flash_usb.py`（Windows，管理员）：增量模式要求目标盘 p1/p2 起止扇区与镜像一致；4MiB 读盘、1MiB 对比只写变化块；GPT 用镜像 p1/p2 项替换（同步新 PARTUUID 以匹配 root=PARTUUID）并保留额外分区（主 GPT 丢 p3 项时从盘尾备份 GPT 找回），备份 GPT 同步更新；p3 数据区完全不碰；布局不一致时必须 `--full` 才整盘重写（会抹掉共享分区）
   - 使用：`python tools/flash_usb.py --disk 1 --image out/mac2go.img --log ... --progress ...`（需提权锁定并卸载目标盘卷）
+- [x] 修复 macOS 内核 `Non-monotonic time` panic（2026-12-20）：
+  - 现象：真机 `-v` 启动到 ACPI/CPU 初始化后 panic：`panic(cpu 1 caller ...): Non-monotonic time: Invoke at 0x..., runnable at 0x...`（`sched_prio.c`），发生在 PCI 枚举前后；原因是 AMD 宿主机多核 TSC 轻微不同步触发 XNU 断言
+  - 修复：`ocimage.py` 在 `vm-start` 前把 `opencore.qcow2` 转 raw `opencore-mac2go.img`，纯 Python 解析 GPT+FAT32 改写 `EFI/OC/config.plist`，追加 AMD_Vanilla 的 2 条 Visual “Remove non-monotonic time panic” 补丁（Darwin 21–25），并兜底 boot-args 追加 `-v` 与 `TSC_sync_margin=0`；更新 `vm.toml` 的 `q35.opencore/opencore_format=raw`。reims-ctl 的 `mergeable_set`/`renew_keeping` 会保留自备 raw 镜像 config（只替换 kext 文件），`match_processor_type` 原地改 config 也不会丢补丁
+  - 已在本地对从真机 U 盘提取的 `opencore.qcow2` 转 raw 验证 `ocimage.patch_raw_image`：config.plist 19024→20766 字节，补丁 2→4 条，boot-args 含 `-v ... TSC_sync_margin=0`，重复调用幂等
+  - 真机 U 盘实测数据（p3 exFAT 仍完整保留，WiFi 已写入 `/Mac2Go/config/wifi.json`）：`logs/qemu.log` 显示 QEMU 正常用 Radeon 780M RADV + Reims vGPU 启动、窗口打开；recovery 镜像 960MB、installer.img 2.66GB 都在 `Mac2Go/` 下
   - 首次实测（2026-12-19）：扫描 10238MB、写入 4461MB（省 56.4%），用时 385s；此前整盘写已把 U 盘主/备份 GPT 的 p3 项都覆盖，工具日志「保留的额外分区：无」，所以这次启动仍会重建格式化 p3（需最后一次重下 recovery + 重输 WiFi）；之后 p3 存在 GPT 里，增量写会保留分区与数据
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证

@@ -441,6 +441,13 @@ def vm_start_main() -> int:
     mode = payload.get("mode", "vgpu")
     _clear_last_error(paths)
     _log_line(paths, f"=== vm-start mode={mode} {time.strftime('%F %T')} ===")
+    # 给 reims-ctl 生成的 OpenCore 镜像打上 AMD_Vanilla 的 “Remove non-monotonic time panic”
+    # 内核补丁（转成 raw 自备镜像，reims-ctl 会在后续启动中保留其 config）。
+    try:
+        from . import ocimage
+        ocimage.ensure_patched_opencore(paths)
+    except Exception as exc:
+        _log_line(paths, f"[ocimage] 异常: {exc!r}")
     code = 1
     if mode == "passthrough":
         code = start_passthrough(payload, paths)
