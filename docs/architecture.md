@@ -166,3 +166,10 @@ python tools/run_test_vm.py --seconds 80
 - 真实硬件（Ryzen 7 H 255 + Radeon 780M）上的 Reims vGPU 性能/稳定性需用户上机实测（QEMU 测试机只能验证启动链与向导界面，Vulkan 只有 llvmpipe）。
 - 安装完整 macOS 需要 30–40 GB 磁盘；当前 10G 镜像只够到 macOS 恢复界面。后续可做 U 盘镜像时扩大根分区或自动创建 MAC2GO_DATA 分区。
 - `reims-ctl` 首次 `create` 需联网下载约 1 GB 恢复镜像，依赖网络向导配置好网络。
+
+## 4.1 自动启动与跨重刷持久化（2026-12-20）
+
+- `reims-ctl` 的 `XDG_CONFIG_HOME` 改指向 `settings_dir`（共享 exFAT 上即 `Mac2Go/config`，与 `wifi.json`/`state.json` 同目录），`vms.toml`、迁移状态跨重刷系统镜像保留。
+- 若共享分区已有 `Mac2Go/macos/vm.toml` 但注册表缺失（例如从旧镜像升级首次启动），`reimsctl.ensure_registry` 自动补写 `[[vm]] name="mac" dir=...`（路径保持 `/./` 填充），不再把已有 VM 当 `stale` 清掉重建。
+- 自动启动：已有 VM（installed/installer/importable）且 `state.json` 里有 `last_mode`/`last_resolution` 时，TUI 只显示 3 秒倒计时（期间按任意键可进设置向导），随后静默联网（有线优先，否则尝试最多 2 个已保存 WiFi）、确保 VM 设置并直接全屏启动；`MAC2GO_WIZARD=1` 可强制交互向导。首次装完之前仍走完整向导。
+- 恢复安装点「重新安装 macOS → 继续 → 正在载入安装信息」后重启是正常阶段（OpenCore 会第二次启动进入安装器），不要断电，等待它继续。

@@ -119,6 +119,9 @@ class Paths:
 
         self.wifi_json = self.settings_dir / "wifi.json"
         self.state_json = self.settings_dir / "state.json"
+        # reims-ctl 的注册表（vms.toml / install.toml 等）也放到共享分区，重刷系统镜像后
+        # 仍能认出 p3 上的现有 VM，不会因为丢注册表把已下载/已安装的 VM 当作空盘重建。
+        self.xdg_config_dir = self.settings_dir
 
         # 给 reims-ctl 用的目录路径（共享 exFAT 上做路径长度填充以避开 socket 限制）
         self.vm_dir_ctl = _ctl_dir_for_reims_ctl(self.vm_dir)

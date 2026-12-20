@@ -104,6 +104,13 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 真机 U 盘实测数据（p3 exFAT 仍完整保留，WiFi 已写入 `/Mac2Go/config/wifi.json`）：`logs/qemu.log` 显示 QEMU 正常用 Radeon 780M RADV + Reims vGPU 启动、窗口打开；recovery 镜像 960MB、installer.img 2.66GB 都在 `Mac2Go/` 下
   - 增量写盘已实现在有 p3 的 U 盘上保留 `MAC2GO_SHARE`（日志「保留的额外分区：MAC2GO_SHARE」）；本次重刷镜像（加 ocimage）增量写入约 4.5GB，续写只补 19MB，p3/WiFi/recovery 未动
   - 首次实测（2026-12-19）：扫描 10238MB、写入 4461MB（省 56.4%），用时 385s；此前整盘写已把 U 盘主/备份 GPT 的 p3 项都覆盖，工具日志「保留的额外分区：无」，所以这次启动仍会重建格式化 p3（需最后一次重下 recovery + 重输 WiFi）；之后 p3 存在 GPT 里，增量写会保留分区与数据
+- [x] 真机进入 macOS Recovery（2026-12-20，补丁版本 2 生效）：
+  - 用户确认已能进 Recovery；进 Recovery 后点「重新安装 macOS → 继续 → 正在载入安装信息」会重启，`serial.log` 出现第二次 OpenCore 启动（`BdsDxe` 两次），这是安装流程的下一阶段（重启进安装器），不是崩溃；当时 QEMU 在重启 18 秒后被 pid1 SIGTERM（用户手动关机/重启宿主机），未能看到后续是否继续安装
+  - 变慢根因：`vms.toml` 仍在根分区，增量刷镜像后丢失 → `inspect_vm` 把 p3 上已有 VM 当 `stale` 清掉重建（重新转换 installer.img 等），且 TUI 每页都要按 Enter
+  - 改进：`reimsctl.base_env` 的 `XDG_CONFIG_HOME` 改用 `paths.xdg_config_dir`（共享 exFAT 时为 `Mac2Go/config`，与 wifi/state 同目录），reims-ctl 注册表/迁移状态跨重刷保留
+  - 新增 `reimsctl.ensure_registry`：共享分区已有 `macos/vm.toml` 但注册表缺失时自动补 `[[vm]] name="mac" dir=<填充路径>`，不再当空盘重建；`inspect_vm` 开头调用
+  - 新增自动启动（`wizard.py`）：`inspect_vm` 得到 installed/installer/importable 且 `state.json` 有 `last_mode` + `last_resolution` 时，显示 3 秒倒计时页（不按任意键则自动继续；按任意键才进设置向导）→ `_auto_net` 静默连有线或已保存 WiFi（失败不阻塞）→ `ensure_vm` → 直接全屏启动；`MAC2GO_WIZARD=1` 可强制走交互向导
+  - 自动网络日志写 `/var/lib/mac2go/logs/net.log`
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）

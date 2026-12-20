@@ -117,6 +117,9 @@ def inspect_vm(paths) -> VmState:
     """
     disk_default = paths.vm_dir / "disk.qcow2"
 
+    # 共享分区上已有 VM 目录但注册表缺失（重刷系统后）：自动补登记，避免被当成空盘重建
+    reimsctl.ensure_registry(paths)
+
     if reimsctl.vm_exists(paths, pth.VM_NAME):
         rc, out = reimsctl.run_ctl(["show", pth.VM_NAME], paths, timeout=30)
         info = _parse_show(out) if rc == 0 else {}

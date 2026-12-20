@@ -36,9 +36,33 @@ def find_ctl() -> str | None:
     return None
 
 
+def ensure_registry(paths) -> bool:
+    """共享 exFAT 上已有 VM 目录（含 vm.toml）但 reims-ctl 注册表缺失时补写注册项。
+
+    重刷系统镜像后根分区的旧注册表会丢，但 p3 上的 VM 文件都还在；这里只补一条
+    name → dir（用 /./ 填充后的路径，避开 exFAT 的 Unix socket 限制），不重建任何文件。
+    """
+    vm_toml = paths.vm_dir / "vm.toml"
+    if not vm_toml.is_file():
+        return False
+    registry = paths.xdg_config_dir / "reims-ctl" / "vms.toml"
+    try:
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        text = registry.read_text(encoding="utf-8") if registry.exists() else ""
+        if re.search(r'^\s*name\s*=\s*"mac"\s*$', text, re.M):
+            return False
+        entry = f'[[vm]]\nname = "mac"\ndir = "{paths.vm_dir_ctl}"\n'
+        if text and not text.endswith("\n"):
+            text += "\n"
+        registry.write_text(text + entry, encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def base_env(paths) -> dict:
     env = os.environ.copy()
-    env["XDG_CONFIG_HOME"] = str(paths.config_dir)
+    env["XDG_CONFIG_HOME"] = str(paths.xdg_config_dir)
     env["XDG_DATA_HOME"] = str(paths.xdg_data_dir)
     env["XDG_CACHE_HOME"] = str(paths.cache_dir)
     env["HOME"] = str(paths.home_dir)

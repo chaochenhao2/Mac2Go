@@ -173,9 +173,123 @@ def _quit(ui: tui.UI) -> None:
         run_cmd(["swaymsg", "exit"], timeout=10)
 
 
+def _auto_net(ui: tui.UI, store: Store) -> netwizard.NetResult:
+    """自动启动时的网络：有线优先；否则静默尝试已保存的 WiFi（不扫描、不弹窗）。"""
+    if not netwizard.has_nmcli():
+        return netwizard.NetResult("none")
+    ifaces = netwizard.classify_interfaces()
+    wired_up = [w for w in ifaces["wired"] if w["carrier"]]
+    if wired_up:
+        iface = wired_up[0]["name"]
+        ui.busy("自动启动", "连接网络", f"检测到有线网络 {iface}，正在连接…")
+        ok, msg = netwizard.connect_wired(iface, timeout=12)
+        _log_auto_net(f"自动网络（有线 {iface}）：{ok} {msg}")
+        if ok:
+            return netwizard.NetResult("wired", iface, online=netwizard.is_online(), detail=msg)
+    wifi_names = [w["name"] for w in ifaces["wireless"]]
+    if wifi_names:
+        for entry in store.wifi_entries()[:2]:
+            ssid = str(entry.get("ssid") or "")
+            if not ssid:
+                continue
+            saved_iface = str(entry.get("iface") or "")
+            iface = saved_iface if saved_iface in wifi_names else wifi_names[0]
+            ui.busy("自动启动", "连接网络", f"正在连接已保存的 WiFi：{ssid}…")
+            ok, msg = netwizard.connect_wifi(
+                iface, ssid, entry.get("psk") or None,
+                hidden=bool(entry.get("hidden", False)), timeout=22,
+            )
+            _log_auto_net(f"自动网络（WiFi {ssid}）：{ok} {msg}")
+            if ok:
+                store.save_wifi(ssid, entry.get("psk") or "", hidden=bool(entry.get("hidden", False)),
+                                security=str(entry.get("security") or ""), iface=iface)
+                return netwizard.NetResult("wifi", iface, ssid, netwizard.is_online(), msg)
+    return netwizard.NetResult("none")
+
+
+def _log_auto_net(msg: str) -> None:
+    try:
+        import os as _os
+        d = Paths().logs_dir
+        d.mkdir(parents=True, exist_ok=True)
+        line = f"{time.strftime('%F %T')} {msg}\n".encode("utf-8", errors="replace")
+        fd = _os.open(str(d / "net.log"), _os.O_WRONLY | _os.O_CREAT | _os.O_APPEND | getattr(_os, "O_SYNC", 0), 0o644)
+        try:
+            _os.write(fd, line)
+        finally:
+            _os.close(fd)
+    except OSError:
+        pass
+
+
+def _auto_params(store: Store, vm_state: vmm.VmState) -> tuple[str, str, str] | None:
+    """已配置过（有上次模式/分辨率）且 VM 已存在时，返回自动启动参数。"""
+    if os.environ.get("MAC2GO_WIZARD") == "1":
+        return None
+    st = store.state()
+    mode = str(st.get("last_mode") or "")
+    resolution = str(st.get("last_resolution") or "")
+    if mode not in ("vgpu", "passthrough") or not resolution:
+        return None
+    if vm_state.kind not in ("installed", "installer", "importable"):
+        return None
+    return mode, resolution, str(st.get("last_gpu_pci") or "")
+
+
+def _auto_start(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
+                mode: str, resolution: str, gpu_pci: str) -> bool:
+    """无按键自动启动：静默联网 → 确保 VM 设置 → 全屏启动。失败返回 False 转交互向导。"""
+    kvm_ok, kvm_msg = vmm.host_prepare(paths)
+    if not kvm_ok:
+        _tui_log(paths, f"自动启动失败：{kvm_msg}")
+        return False
+    net = _auto_net(ui, store)
+    if net.kind == "wired":
+        store.update_state(last_net="wired", last_iface=net.iface)
+    elif net.kind == "wifi":
+        store.update_state(last_net="wifi", last_iface=net.iface, last_ssid=net.ssid)
+    else:
+        store.update_state(last_net="none")
+    ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
+    if not ok:
+        _tui_log(paths, f"自动启动失败：ensure_vm：{(msg.splitlines() or [''])[0]}")
+        return False
+    payload = {
+        "mode": mode,
+        "resolution": resolution,
+        "gpu_pci": gpu_pci,
+        "net": net.kind,
+        "iface": net.iface,
+        "ssid": net.ssid,
+    }
+    vmm.write_launch(payload)
+    store.update_state(last_mode=mode, last_resolution=resolution, last_gpu_pci=gpu_pci)
+    _tui_log(paths, f"自动启动 macOS：mode={mode} 分辨率={resolution} 网络={net.kind}")
+    ui.busy("自动启动", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
+    vmm.spawn_vm(paths)
+    time.sleep(0.6)
+    return True
+
+
 def _main(stdscr, paths: Paths, store: Store) -> None:
     ui = tui.UI(stdscr)
     try:
+        vm_now = vmm.inspect_vm(paths)
+        auto = _auto_params(store, vm_now)
+        if auto is not None:
+            _tui_log(paths, "检测到已配置的虚拟机，进入自动启动倒计时")
+            key = ui.info_page("自动启动", "Mac2Go 自动启动", [
+                ("检测到已配置好的 macOS 虚拟机，马上自动全屏启动", tui.C_OK),
+                (vm_now.detail, 0),
+                ("", 0),
+                ("无需按键；3 秒内按任意键可进入设置向导（更换网络 / 模式 / 分辨率）", tui.C_DIM),
+            ], hints="3 秒后自动启动…", timeout_ms=3000)
+            if key is None:
+                if _auto_start(ui, paths, store, vm_now, *auto):
+                    return
+                _tui_log(paths, "自动启动失败，转入交互向导")
+            else:
+                _tui_log(paths, f"自动启动倒计时中按键 {key!r}，进入设置向导")
         if not _splash(ui, paths):
             _quit(ui)
             return
