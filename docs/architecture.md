@@ -47,11 +47,17 @@
 - 真机复测（2026-12-20，Ryzen 7 H 255 + 780M）：`-v` 后看到内核启动到 CPU 调度阶段 panic：
   `panic(cpu 1 ...): Non-monotonic time: Invoke at ..., runnable at ...`（`sched_prio.c`）。这是 AMD 平台多核 TSC 轻微不同步触发 XNU 单调时间断言；AMD_Vanilla 的 “Remove non-monotonic time panic”（Visual）内核补丁把调度器里的 panic 分支 NOP 掉。
 - reims-ctl 生成的 `opencore.qcow2` 不含该补丁且不接受自定义 config；但 reims-ctl 会保留“用户自备的 raw OpenCore 镜像”的 config（见上游 `opencore.rs` 的 `mergeable_set` / `renew_keeping`：只按需替换 guest kext 文件，其余补丁/驱动/设置不动）。
+- 对照 Windows 上可正常运行的 Reims-Go（`M:\WSMData\WSM-Runtime\vms\wsm-default`，WHPX + 同一个 780M）：它的 `opencore.qcow2`（config 19200 字节）boot-args 只有 `keepsyms=1 tlbto_us=0 vti=9`，Kernel>Patch 只有 2 条 “Hide the VM”，确实没有 AMD 补丁；WHPX 给 guest 的 TSC 稳定，而 Linux KVM 的 `+invtsc` 在这台 AMD 机器上会触发 non-monotonic panic，所以 Linux 侧仍需要 AMD 补丁。
 - 实现（`src/launcher/mac2go/ocimage.py`）：`vm-start` 启动前调用 `ensure_patched_opencore`：
-  1. 用 qemu-img 把 `opencore.qcow2` 转为 raw `opencore-mac2go.img`；
-  2. 纯 Python 解析 GPT + FAT32，改写 `EFI/OC/config.plist`：追加 AMD_Vanilla 的两条 Visual non-monotonic 补丁（Darwin 21–25，含 macOS 26），并兜底确保 boot-args 有 `-v` 与 `TSC_sync_margin=0`；
-  3. 更新 `vm.toml` 的 `q35.opencore=opencore-mac2go.img`、`opencore_format=raw`，写 `.mac2go-oc-patched` 标记。
-- 之后 reims-ctl 启动/更新 processor 名称（原地改 config.plist）或合并 kext 时都会保留这两条补丁。
+  1. 用 qemu-img 把干净的 `opencore.qcow2` 转为 raw `opencore-mac2go.img`（补丁版本变化时强制重新转换，避免在旧 config 上叠加）；
+  2. 纯 Python 解析 GPT + FAT32，改写 `EFI/OC/config.plist`：先移除旧的 Mac2Go 补丁，再追加 3 条（**必须保留 `ReplaceMask`**，只把末尾 6/7 字节改成 `66 90` NOP）：
+     - Visual `thread_quantum_expire/thread_unblock/thread_invoke`（Darwin 21.0.0–25.99.99）
+     - Visual `thread_invoke/thread_dispatch`（Darwin 21.0.0–25.3.99，旧偏移 0x488）
+     - laobamac/PR #215 `thread_invoke/thread_dispatch`（Darwin 25.4.0–25.99.99，macOS 26.4+ 偏移 0x490）
+     - 兜底确保 boot-args 有 `-v`；不再加 `TSC_sync_margin=0`；
+  3. 更新 `vm.toml` 的 `q35.opencore=opencore-mac2go.img`、`opencore_format=raw`，写 `.mac2go-oc-patched`（版本 `2`）。
+- 踩坑：补丁版本 1 漏写了 `ReplaceMask`，OpenCore 把 `Replace` 前半段 0x00 当成指令（`add [rax],al`）覆盖进内核，导致 OpenCore 交给 XNU 后立刻卡死且没有内核日志；版本 2 已修复并核对 Find/Mask/Replace/ReplaceMask 均为 20/20/20/20 与 13/13/13/13 字节。
+- 之后 reims-ctl 启动/更新 processor 名称（原地改 config.plist）或合并 kext 时都会保留这些补丁。
 
 ### WiFi 权限（Insufficient privileges）
 

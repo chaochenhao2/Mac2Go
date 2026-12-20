@@ -97,8 +97,10 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - QEMU 验证：`id` 显示 liveuser 组为 `1000(liveuser),983(video),987(render),990(kvm),992(input),995(audio),998(wheel)`；不带 sudo 执行 `nmcli connection add type dummy ...` 成功（polkit 规则生效）
 - [x] 修复 macOS 内核 `Non-monotonic time` panic（2026-12-20）：
   - 现象：真机 `-v` 启动到 ACPI/CPU 初始化后 panic：`panic(cpu 1 caller ...): Non-monotonic time: Invoke at 0x..., runnable at 0x...`（`sched_prio.c`），发生在 PCI 枚举前后；原因是 AMD 宿主机多核 TSC 轻微不同步触发 XNU 断言
-  - 修复：`ocimage.py` 在 `vm-start` 前把 `opencore.qcow2` 转 raw `opencore-mac2go.img`，纯 Python 解析 GPT+FAT32 改写 `EFI/OC/config.plist`，追加 AMD_Vanilla 的 2 条 Visual “Remove non-monotonic time panic” 补丁（Darwin 21–25），并兜底 boot-args 追加 `-v` 与 `TSC_sync_margin=0`；更新 `vm.toml` 的 `q35.opencore/opencore_format=raw`。reims-ctl 的 `mergeable_set`/`renew_keeping` 会保留自备 raw 镜像 config（只替换 kext 文件），`match_processor_type` 原地改 config 也不会丢补丁
-  - 已在本地对从真机 U 盘提取的 `opencore.qcow2` 转 raw 验证 `ocimage.patch_raw_image`：config.plist 19024→20766 字节，补丁 2→4 条，boot-args 含 `-v ... TSC_sync_margin=0`，重复调用幂等
+  - 对照证据：Windows Reims-Go（`M:\WSMData\WSM-Runtime\vms\wsm-default`，WHPX 同机同 780M）能正常启动且 OpenCore 没打任何 AMD 补丁（boot-args `keepsyms=1 tlbto_us=0 vti=9`，Kernel>Patch 只有 2 条 Hide the VM）；WHPX 的 guest TSC 稳定，Linux KVM `+invtsc` 才会触发 non-monotonic，所以 Linux 仍需补丁
+  - 修复（补丁版本 2）：`ocimage.py` 在 `vm-start` 前把干净 `opencore.qcow2` 转 raw `opencore-mac2go.img`（版本变化强制重转），纯 Python 解析 GPT+FAT32 改写 `EFI/OC/config.plist`：移除旧 Mac2Go 补丁后追加 3 条 AMD_Vanilla 补丁并保留 `ReplaceMask`（Visual 12.0+；Visual 12.0–26.3; laobamac/PR #215 26.4+ 偏移 0x490），boot-args 仅兜底 `-v`（去掉 `TSC_sync_margin=0`）；更新 `vm.toml` 的 `q35.opencore/opencore_format=raw`，标记版本 `2`
+  - 踩坑：版本 1 的 `ReplaceMask` 写成了空 bytes，OpenCore 把 Replace 前半段 0x00 覆盖进内核指令导致 OpenCore 交给 XNU 后立刻卡死无日志；版本 2 已核对每条 Find/Mask/Replace/ReplaceMask 等长（20/20/20/20、13/13/13/13、13/13/13/13）
+  - 离线验证：对真机 U 盘提取的 `opencore.qcow2` 转 raw 调 `patch_raw_image`：config.plist 19024→21673 字节，补丁 2→5 条，boot-args 含 `-v`，重复调用会替换旧 Mac2Go 条目
   - 真机 U 盘实测数据（p3 exFAT 仍完整保留，WiFi 已写入 `/Mac2Go/config/wifi.json`）：`logs/qemu.log` 显示 QEMU 正常用 Radeon 780M RADV + Reims vGPU 启动、窗口打开；recovery 镜像 960MB、installer.img 2.66GB 都在 `Mac2Go/` 下
   - 增量写盘已实现在有 p3 的 U 盘上保留 `MAC2GO_SHARE`（日志「保留的额外分区：MAC2GO_SHARE」）；本次重刷镜像（加 ocimage）增量写入约 4.5GB，续写只补 19MB，p3/WiFi/recovery 未动
   - 首次实测（2026-12-19）：扫描 10238MB、写入 4461MB（省 56.4%），用时 385s；此前整盘写已把 U 盘主/备份 GPT 的 p3 项都覆盖，工具日志「保留的额外分区：无」，所以这次启动仍会重建格式化 p3（需最后一次重下 recovery + 重输 WiFi）；之后 p3 存在 GPT 里，增量写会保留分区与数据

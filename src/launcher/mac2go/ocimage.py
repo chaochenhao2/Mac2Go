@@ -25,12 +25,15 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-PATCH_VERSION = "1"
+PATCH_VERSION = "2"
 
 ESP_TYPE_GUID = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
 
-# AMD_Vanilla patches.plist 中 Visual 的两条 “Remove non-monotonic time panic”
-# （适用于 Darwin 21.0.0 - 25.99.99，即 macOS 12 - macOS 26 Tahoe）
+# AMD_Vanilla 的 “Remove non-monotonic time panic” 补丁（原样照抄，ReplaceMask 不能省！）。
+# 之前版本漏了 ReplaceMask，OpenCore 会把 Replace 前面的 0x00 字节当作 add [rax],al 覆盖进内核代码，
+# 导致 OpenCore 交给 XNU 后立刻卡死且没有任何内核日志。
+# 第 3 条来自 AMD_Vanilla PR #215：Darwin 25.4.0+（macOS 26.4+）thread 结构偏移从 0x488 变为 0x490，
+# 旧 Find 模式匹配不到，必须用新掩码模式，否则仍会 panic。
 OC_PATCHES = [
     {
         "Arch": "x86_64",
@@ -45,23 +48,39 @@ OC_PATCHES = [
         "MaxKernel": "25.99.99",
         "MinKernel": "21.0.0",
         "Replace": bytes.fromhex("0000000000000000000000000000669066906690"),
-        "ReplaceMask": b"",
+        "ReplaceMask": bytes.fromhex("0000000000000000000000000000ffffffffffff"),
         "Skip": 0,
     },
     {
         "Arch": "x86_64",
         "Base": "",
-        "Comment": "Visual | thread_invoke, thread_dispatch | Remove non-monotonic time panic | 12.0+ (Mac2Go)",
+        "Comment": "Visual | thread_invoke, thread_dispatch | Remove non-monotonic time panic | 12.0-26.3 (Mac2Go)",
         "Count": 2,
         "Enabled": True,
         "Find": bytes.fromhex("480000800400000f0000000000"),
         "Identifier": "kernel",
         "Limit": 0,
         "Mask": bytes.fromhex("480000f0ffffffff0000000000"),
-        "MaxKernel": "25.99.99",
+        "MaxKernel": "25.3.99",
         "MinKernel": "21.0.0",
         "Replace": bytes.fromhex("00000000000000669066906690"),
-        "ReplaceMask": b"",
+        "ReplaceMask": bytes.fromhex("00000000000000ffffffffffff"),
+        "Skip": 0,
+    },
+    {
+        "Arch": "x86_64",
+        "Base": "",
+        "Comment": "laobamac | thread_invoke, thread_dispatch | Remove non-monotonic time panic | 26.4+ (Mac2Go)",
+        "Count": 2,
+        "Enabled": True,
+        "Find": bytes.fromhex("480000900400000f0000000000"),
+        "Identifier": "kernel",
+        "Limit": 0,
+        "Mask": bytes.fromhex("480000f0ffffffff0000000000"),
+        "MaxKernel": "25.99.99",
+        "MinKernel": "25.4.0",
+        "Replace": bytes.fromhex("00000000000000669066906690"),
+        "ReplaceMask": bytes.fromhex("00000000000000ffffffffffff"),
         "Skip": 0,
     },
 ]
@@ -317,15 +336,15 @@ def patch_raw_image(raw_path: Path, extra_boot_arg: str = "") -> str:
         cfg = plistlib.loads(raw_xml)
         kernel = cfg.setdefault("Kernel", {})
         patches = list(kernel.get("Patch", []) or [])
-        existing_comments = {str(p.get("Comment", "")) for p in patches if isinstance(p, dict)}
-        added = 0
+        # 去掉旧版本（可能缺 ReplaceMask 的）Mac2Go 补丁，再按当前定义重新追加
+        own_comments = {p["Comment"] for p in OC_PATCHES}
+        patches = [p for p in patches if not (isinstance(p, dict) and str(p.get("Comment", "")) in own_comments)]
+        added = len(OC_PATCHES)
         for p in OC_PATCHES:
-            if p["Comment"] not in existing_comments:
-                patches.append(dict(p))
-                added += 1
+            patches.append(dict(p))
         kernel["Patch"] = patches
 
-        # 确保 boot-args 带 -v（--verbose-boot 应该已经加了，这里兜底）以及 TSC_sync_margin=0
+        # 确保 boot-args 带 -v（--verbose-boot 应该已经加了，这里兜底）
         try:
             nvram_add = cfg["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
             ba = str(nvram_add.get("boot-args", ""))
@@ -389,42 +408,45 @@ def ensure_patched_opencore(paths) -> bool:
     except OSError:
         return False
 
-    # 已经指向我们的 raw 镜像并且打过补丁：直接跳过
-    if raw_path.exists() and "opencore-mac2go.img" in text and marker.exists() and marker.read_text().strip() == PATCH_VERSION:
+    marker_ver = ""
+    try:
+        if marker.exists():
+            marker_ver = marker.read_text().strip()
+    except OSError:
+        marker_ver = ""
+
+    # 已按当前版本打好补丁并指向 raw 镜像：直接跳过
+    if raw_path.exists() and "opencore-mac2go.img" in text and marker_ver == PATCH_VERSION:
         return True
 
+    # 版本变化或首次：必须从干净的 opencore.qcow2 重新转换，避免在旧的已改 config 上叠加
     qcow = vm_dir / "opencore.qcow2"
-    # 如果 vm.toml 还没指向我们的镜像，拿原始 qcow2 转换
-    if "opencore-mac2go.img" not in text:
-        if not qcow.exists():
+    qemu_img = _find_qemu_img()
+    if not qemu_img:
+        _log(paths, "找不到 qemu-img，跳过 OpenCore 补丁")
+        return False
+    if not qcow.exists():
+        _log(paths, "找不到 opencore.qcow2，跳过 OpenCore 补丁")
+        return False
+    tmp_raw = vm_dir / "opencore-mac2go.img.tmp"
+    try:
+        r = subprocess.run([qemu_img, "convert", "-f", "qcow2", "-O", "raw", str(qcow), str(tmp_raw)],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if r.returncode != 0:
+            _log(paths, f"qemu-img convert 失败: {r.stdout.decode('utf-8', 'replace')[-300:]}")
+            try:
+                tmp_raw.unlink()
+            except OSError:
+                pass
             return False
-    elif not raw_path.exists() and qcow.exists():
-        pass  # 重新生成
-
-    if not raw_path.exists() or "opencore-mac2go.img" not in text:
-        qemu_img = _find_qemu_img()
-        if not qemu_img:
-            _log(paths, "找不到 qemu-img，跳过 OpenCore 补丁")
-            return False
-        tmp_raw = vm_dir / "opencore-mac2go.img.tmp"
-        try:
-            r = subprocess.run([qemu_img, "convert", "-f", "qcow2", "-O", "raw", str(qcow), str(tmp_raw)],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-            if r.returncode != 0:
-                _log(paths, f"qemu-img convert 失败: {r.stdout.decode('utf-8', 'replace')[-300:]}")
-                try:
-                    tmp_raw.unlink()
-                except OSError:
-                    pass
-                return False
-            os.replace(tmp_raw, raw_path)
-        except Exception as exc:
-            _log(paths, f"qemu-img convert 异常: {exc!r}")
-            return False
-        _log(paths, "opencore.qcow2 已转为 raw: opencore-mac2go.img")
+        os.replace(tmp_raw, raw_path)
+    except Exception as exc:
+        _log(paths, f"qemu-img convert 异常: {exc!r}")
+        return False
+    _log(paths, f"opencore.qcow2 已重新转为 raw: opencore-mac2go.img（补丁版本 {PATCH_VERSION}）")
 
     try:
-        msg = patch_raw_image(raw_path, extra_boot_arg="TSC_sync_margin=0")
+        msg = patch_raw_image(raw_path)
         _log(paths, msg)
     except Exception as exc:
         _log(paths, f"OpenCore 补丁失败: {exc!r}")
