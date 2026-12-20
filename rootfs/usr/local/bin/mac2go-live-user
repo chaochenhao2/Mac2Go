@@ -1,12 +1,14 @@
 #!/bin/bash
 # 创建无密码的 liveuser（图形会话用户）并配置 sudo 与设备组
 set -euo pipefail
-GROUPS="wheel,video,input,render,audio,kvm"
+# 注意：不能用 GROUPS 作为变量名——它是 bash 的内置数组变量（当前进程的组列表），赋值会被忽略，
+# 之前因此导致 liveuser 只被加进 gid 0(root) 组，缺少 wheel/video/render/kvm 等组。
+DEV_GROUPS="wheel,video,input,render,audio,kvm"
 if ! id liveuser >/dev/null 2>&1; then
-    useradd --create-home --user-group --groups "$GROUPS" --shell /bin/bash liveuser
+    useradd --create-home --user-group --groups "$DEV_GROUPS" --shell /bin/bash liveuser
 fi
 passwd --delete liveuser >/dev/null 2>&1 || true
-usermod -a -G "$GROUPS" liveuser 2>/dev/null || true
+usermod -a -G "$DEV_GROUPS" liveuser 2>/dev/null || true
 
 mkdir -p /etc/sudoers.d
 cat > /etc/sudoers.d/10-mac2go <<'EOF'

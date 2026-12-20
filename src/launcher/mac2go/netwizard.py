@@ -58,6 +58,22 @@ def has_nmcli() -> bool:
 _SUDO: list[str] | None = None
 
 
+def _net_log(msg: str) -> None:
+    """网络向导关键诊断写入 /var/lib/mac2go/logs/net.log（同步写）。"""
+    try:
+        d = Path("/var/lib/mac2go/logs")
+        d.mkdir(parents=True, exist_ok=True)
+        line = f"{time.strftime('%F %T')} {msg}\n".encode("utf-8", errors="replace")
+        fd = os.open(str(d / "net.log"),
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_SYNC", 0), 0o644)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def priv() -> list[str]:
     """返回以 root 运行命令所需的前缀（[] 表示当前就是 root）。"""
     global _SUDO
@@ -66,11 +82,25 @@ def priv() -> list[str]:
     if os.geteuid() == 0:
         _SUDO = []
     elif shutil.which("sudo"):
-        rc, _ = run_cmd(["sudo", "-n", "true"], timeout=5)
+        rc, out = run_cmd(["sudo", "-n", "true"], timeout=8)
         _SUDO = ["sudo", "-n"] if rc == 0 else []
+        _net_log(f"priv probe: euid={os.geteuid()} sudo_rc={rc} out={out[:120]!r} -> {_SUDO!r}")
     else:
         _SUDO = []
+        _net_log(f"priv probe: euid={os.geteuid()} sudo not found in PATH={os.environ.get('PATH','')!r}")
     return _SUDO
+
+
+def nm_run(args: list[str], timeout: float = 15) -> tuple[int, str]:
+    """运行 nmcli：优先带 sudo；若返回 Insufficient privileges 再退回当前用户（配合 polkit 规则）。"""
+    p = priv()
+    rc, out = run_cmd(p + [nl()] + args, timeout=timeout)
+    if rc != 0 and p and ("Insufficient privileges" in out or "not authorized" in out.lower()):
+        _net_log(f"nm_run sudo 被拒，退回当前用户重试：nmcli {' '.join(args)[:160]} | {out[:160]!r}")
+        rc2, out2 = run_cmd([nl()] + args, timeout=timeout)
+        if rc2 == 0 or out2:
+            return rc2, out2
+    return rc, out
 
 
 def terse_split(line: str) -> list[str]:
@@ -162,8 +192,7 @@ def is_online() -> bool:
             rc, _ = run_cmd(priv() + ["ping", "-c", "1", "-W", "2", host], timeout=5)
             if rc == 0:
                 return True
-        return False
-    # 没有 ping 时退回 TCP 探测
+    # ping 不可用/无权限时退回 TCP 探测
     import socket
     for host, port in (("223.5.5.5", 53), ("1.1.1.1", 443)):
         try:
@@ -177,9 +206,8 @@ def is_online() -> bool:
 # ---------------------------------------------------------------- 有线
 
 def connect_wired(iface: str, timeout: float = 30) -> tuple[bool, str]:
-    p = priv()
-    run_cmd(p + [nl(), "device", "set", iface, "managed", "yes"], timeout=8)
-    rc, out = run_cmd(p + [nl(), "--wait", str(int(timeout)), "device", "connect", iface], timeout=timeout + 15)
+    nm_run(["device", "set", iface, "managed", "yes"], timeout=8)
+    rc, out = nm_run(["--wait", str(int(timeout)), "device", "connect", iface], timeout=timeout + 15)
     ip = wait_for_ip(iface, timeout=15)
     if rc == 0 and ip:
         return True, f"已连接，IP 地址 {ip}"
@@ -193,14 +221,10 @@ def connect_wired(iface: str, timeout: float = 30) -> tuple[bool, str]:
 
 def scan_wifi(iface: str, timeout: float = 25) -> tuple[list[dict], str]:
     """扫描附近 WiFi。返回 (网络列表, 错误信息)。"""
-    p = priv()
-    run_cmd(p + [nl(), "radio", "wifi", "on"], timeout=8)
-    run_cmd(p + [nl(), "device", "set", iface, "managed", "yes"], timeout=8)
-    rc, out = run_cmd(
-        p + [nl(), "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
-             "ifname", iface, "--rescan", "yes"],
-        timeout=timeout,
-    )
+    nm_run(["radio", "wifi", "on"], timeout=8)
+    nm_run(["device", "set", iface, "managed", "yes"], timeout=8)
+    rc, out = nm_run(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
+                      "ifname", iface, "--rescan", "yes"], timeout=timeout)
     nets: dict[str, dict] = {}
     if out:
         for line in out.splitlines():
@@ -231,7 +255,7 @@ def scan_wifi(iface: str, timeout: float = 25) -> tuple[list[dict], str]:
 
 def nm_profiles() -> set[str]:
     """NetworkManager 里已保存的 WiFi 连接名（802-11-wireless）。"""
-    rc, out = run_cmd(priv() + [nl(), "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=10)
+    rc, out = nm_run(["-t", "-f", "NAME,TYPE", "connection", "show"], timeout=10)
     saved: set[str] = set()
     if rc == 0:
         for line in out.splitlines():
@@ -243,25 +267,27 @@ def nm_profiles() -> set[str]:
 
 def connect_wifi(iface: str, ssid: str, psk: str | None, hidden: bool = False,
                  timeout: float = 45) -> tuple[bool, str]:
-    p = priv()
     # 同名旧配置可能存着旧密码，先删掉，确保用本次输入的密码
     if psk is not None:
-        run_cmd(p + [nl(), "connection", "delete", "id", ssid], timeout=8)
-    cmd = p + [nl(), "--wait", str(int(timeout)), "device", "wifi", "connect", ssid]
+        nm_run(["connection", "delete", "id", ssid], timeout=8)
+    args = ["--wait", str(int(timeout)), "device", "wifi", "connect", ssid]
     if psk:
-        cmd += ["password", psk]
-    cmd += ["ifname", iface]
+        args += ["password", psk]
+    args += ["ifname", iface]
     if hidden:
-        cmd += ["hidden", "yes"]
-    rc, out = run_cmd(cmd, timeout=timeout + 15)
+        args += ["hidden", "yes"]
+    rc, out = nm_run(args, timeout=timeout + 15)
     ip = wait_for_ip(iface, timeout=20)
     if rc == 0 and ip:
         return True, f"已连接，IP 地址 {ip}"
     if ip and rc == 0:
         return True, f"已连接，IP 地址 {ip}"
     detail = out.splitlines()[-1] if out else "未知错误"
+    _net_log(f"connect_wifi 失败 ssid={ssid!r} iface={iface} rc={rc} priv={priv()!r} out={out[:400]!r}")
     if "Secrets were required" in out or "password" in out.lower() or "No network with SSID" in out:
         return False, "连接失败：密码错误或信号太弱"
+    if "Insufficient privileges" in out:
+        return False, "连接失败：权限不足（nmcli 被拒绝），请看 /var/lib/mac2go/logs/net.log"
     return False, f"连接失败：{detail}"
 
 

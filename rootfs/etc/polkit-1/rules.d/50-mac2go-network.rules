@@ -1,0 +1,9 @@
+/* Mac2Go: 允许免密图形会话用户 liveuser（以及 wheel 组）管理 NetworkManager，
+ * 这样即使在没有 polkit 认证代理 / sudo 异常时，nmcli 创建并激活 WiFi 连接也不会报
+ * "Insufficient privileges"。liveuser 本来就是免密 sudo 的本地自动登录用户。 */
+polkit.addRule(function(action, subject) {
+    if (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 &&
+        (subject.user === "liveuser" || subject.isInGroup("wheel"))) {
+        return polkit.Result.YES;
+    }
+});

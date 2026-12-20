@@ -53,6 +53,16 @@
   3. 更新 `vm.toml` 的 `q35.opencore=opencore-mac2go.img`、`opencore_format=raw`，写 `.mac2go-oc-patched` 标记。
 - 之后 reims-ctl 启动/更新 processor 名称（原地改 config.plist）或合并 kext 时都会保留这两条补丁。
 
+### WiFi 权限（Insufficient privileges）
+
+- 真机反馈（2026-12-20）：WiFi 连接报 `Error: Failed to add/activate new connection: Insufficient privileges`。
+- 排查：`mac2go-live-user` 里把 `GROUPS` 当变量名，但它是 bash 内置数组变量，赋值无效；`useradd/usermod --groups "$GROUPS"` 实际拿到 gid 0，导致 liveuser 只被加进 `root` 组，缺少 `wheel,video,input,render,audio,kvm`（`id` 输出 `groups=1000(liveuser),0(root)`），且 polkit 对非 sudo 的 nmcli 请求可能拒绝。
+- 修复：
+  - `mac2go-live-user` 改用 `DEV_GROUPS`，liveuser 正确加入 `wheel,video,input,render,audio,kvm`；
+  - 新增 `/etc/polkit-1/rules.d/50-mac2go-network.rules`：liveuser（及 wheel）对 `org.freedesktop.NetworkManager.*` 无认证放行；
+  - `netwizard.py` 新增 `nm_run()`：优先 `sudo -n nmcli`（不依赖密码），遇到 `Insufficient privileges` 且带 sudo 时自动退回当前用户重试（配合 polkit 规则）；`priv()` / 连接失败细节写入 `/var/lib/mac2go/logs/net.log`（`mac2go logs` 也会显示）；`is_online()` ping 失败时补 TCP 探测。
+- 说明：liveuser 本来就是自动登录 + NOPASSWD sudo 的本地用户，放宽 NM polkit 不扩大实际权限。
+
 ### OpenCore 内核详细启动（-v）
 
 - 需求：卡在苹果 logo 时能看到内核/驱动输出。reims-util 的 `opencore` 子命令支持 `--verbose-boot`（自动给 boot-args 追加 `-v`），但 reims-ctl 调用它时不暴露该开关。
