@@ -94,6 +94,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 - [x] 修复 WiFi `Insufficient privileges`（2026-12-20）：
   - 根因：`mac2go-live-user` 用了 bash 内置变量名 `GROUPS`，赋值失效 → useradd/usermod 实际加的是 gid 0，liveuser 组为 `1000(liveuser),0(root)`，缺少 wheel/video/input/render/audio/kvm；非 sudo 的 nmcli 走 polkit 被拒时报 Insufficient privileges
   - 修复：`DEV_GROUPS` 变量；新增 `rootfs/etc/polkit-1/rules.d/50-mac2go-network.rules` 对 liveuser/wheel 放行 NetworkManager 动作；`netwizard.py` 新增 `nm_run()`（sudo 优先，Insufficient privileges 自动退回当前用户重试）、`priv()`/连接细节写 `logs/net.log`、`is_online()` 补 TCP 探测
+  - QEMU 验证：`id` 显示 liveuser 组为 `1000(liveuser),983(video),987(render),990(kvm),992(input),995(audio),998(wheel)`；不带 sudo 执行 `nmcli connection add type dummy ...` 成功（polkit 规则生效）
 - [x] 修复 macOS 内核 `Non-monotonic time` panic（2026-12-20）：
   - 现象：真机 `-v` 启动到 ACPI/CPU 初始化后 panic：`panic(cpu 1 caller ...): Non-monotonic time: Invoke at 0x..., runnable at 0x...`（`sched_prio.c`），发生在 PCI 枚举前后；原因是 AMD 宿主机多核 TSC 轻微不同步触发 XNU 断言
   - 修复：`ocimage.py` 在 `vm-start` 前把 `opencore.qcow2` 转 raw `opencore-mac2go.img`，纯 Python 解析 GPT+FAT32 改写 `EFI/OC/config.plist`，追加 AMD_Vanilla 的 2 条 Visual “Remove non-monotonic time panic” 补丁（Darwin 21–25），并兜底 boot-args 追加 `-v` 与 `TSC_sync_margin=0`；更新 `vm.toml` 的 `q35.opencore/opencore_format=raw`。reims-ctl 的 `mergeable_set`/`renew_keeping` 会保留自备 raw 镜像 config（只替换 kext 文件），`match_processor_type` 原地改 config 也不会丢补丁
