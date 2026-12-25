@@ -120,7 +120,8 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - `_fast_boot`：换电脑时按 `hwdetect.detect` 自动适配 mode/resolution 并写回偏好；网络按偏好执行（偏好 wifi 只自动连该 SSID；不可用时若有网线自动切有线并更新偏好，否则弹 `wifi_picker` 可跳过；偏好 wired 失败时尝试已保存可见 WiFi 否则询问；none 不自动联网）
   - 安装阶段（`vm_state.kind` 为 fresh/stale/installer/orphan）必须联网：不允许跳过，会停在「安装阶段必须联网」页；`installed/importable` 可离线；完整向导跳过网络后检测到安装阶段也会强制重新选网；`_ask_net` 负责询问有线/WiFi 及安装阶段强制联网
   - `mac2go status` 显示当前启动偏好；`cmd_status` 的 Store 传入 preferences 路径
-  - 文档：`docs/architecture.md` 4.3、`README.md`
+  - 文档：`docs/architecture.md` 4.3、`README.md`；`mac2go status` 显示偏好
+  - 2026-12-25 已 `python tools/build.py --fresh --size 10G` 构建成功（`MAC2GO_BUILD_OK`）；U 盘增量写盘需管理员 UAC 确认（`D:\_work\write_usb_elev3.cmd`），本次启动未获批准，尚未写入
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）验证偏好流程（首次完整向导写偏好、二次重启自动进、换电脑适配、WiFi 不可用切有线/询问、安装阶段强制联网）；离线校验 `_pref_valid` 与 store 已通过，尚未在真机/构建镜像内跑过完整向导回归
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
