@@ -191,6 +191,13 @@ python tools/run_test_vm.py --seconds 80
   - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
   - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。
 
+## 4.5 校时 / DNS / QEMU 网络采样（2026-12-26）
+
+- 真机发现主机时钟比真实时间快约 8 小时（RTC 本地时间被当 UTC，NTP 未校时），QEMU 默认把主机 UTC 传给 macOS；在线恢复安装器（~1GB 在线恢复镜像）安装时需要 guest 联网拉取 Apple 安装信息，卡在「正在载入安装信息…」可能与此有关。
+- 联网后 `wizard` 调用 `netwizard.ensure_host_dns()`（检测 `getent hosts`，`/etc/resolv.conf` 无 nameserver 时写 223.5.5.5/119.29.29.29/1.1.1.1 兜底）与 `netwizard.sync_clock()`（`timedatectl set-ntp true` + 重启 `systemd-timesyncd` 等待同步；失败用 `curl -sI` 的 HTTP `Date` 头走 `date -u -s` 兜底，并 `hwclock --systohc --utc`），结果写入 `tui.log`/`net.log`。
+- `target-setup.sh` 启用 `systemd-timesyncd.service`，`rootfs/etc/systemd/timesyncd.conf.d/99-mac2go.conf` 配置 aliyun/tencent/apple NTP。
+- `mac2go-vm-netwatch`（`mac2go-vm-run` 后台启动）每 5 秒采样 `ss -tnp` 中 QEMU 的远端连接与 `/proc/<pid>/stat` CPU ticks，写 `logs/vm-net.log`；配合 `mac2go-screen-watch` 的 `screen-latest.png` 判断卡死时 guest 是否在联网/是否还占用 CPU。
+
 ## 4.4 OpenCore 补丁修正与卡死取证（2026-12-25）
 
 - 补丁版本 4（`ocimage.PATCH_VERSION="4"`）：版本 3 的 `IOPCIFamily probeBusGated` 漏写了 `Base` 符号名（`__ZN11IOPCIBridge13probeBusGatedEP14probeBusParams`），OpenCore 会在整个 kext 里匹配可能打错位置；已补上 `Base`，并加入 PR #215 的 `IOPCIIsHotplugPort | Fix PCI bus enumeration on AM5 | 13.0+`（Base `__ZN17IOPCIConfigurator18IOPCIIsHotplugPortEP16IOPCIConfigEntry`）。`debug=0x100` 会让 panic 停在屏幕而不是自动重启（解释了“这次卡死不是重启”）。

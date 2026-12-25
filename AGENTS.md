@@ -129,7 +129,13 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 自动流程：有效偏好不再显示 2 秒欢迎页，直接 `_fast_boot`；`netwizard.scan_wifi_retry`（最多 3 次、22s、rfkill unblock）冷启动重试扫描；`_wifi_pref_auto` 扫描到偏好 SSID 才连接、连接超时 25s 失败重试一次、扫描完全无结果时按保存凭据直连兜底
   - 屏幕取证：`rootfs/usr/local/bin/mac2go-screen-watch`（`grim` 每 5 秒截屏到 `/var/lib/mac2go/logs/screen-latest.png`，上一帧 `screen-prev.png`）+ `mac2go-vm-run` 后台启动；`packages.txt` 加 `grim`；`target-setup.sh` chmod 列表加入
   - 2026-12-25 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（写入 6093.0MB，保留 `MAC2GO_SHARE`，DONE）；U 盘 `preferences.json` 仍在（wifi CMCC-629-5G / vgpu / 3072x1920），下次启动应直接自动流程
-- [ ] 真机（Ryzen 7 H 255 + Radeon 780M）验证偏好自动流程（下次开机直接自动扫描 WiFi 并进 QEMU，不再进向导）、偏好 WiFi 不可用切有线/询问、安装阶段强制联网；抹盘后重装 macOS 是否不再卡死（v4 补丁 + `debug=0x100`），若仍卡死读 U 盘根分区 `logs/screen-latest.png` / `screen-watch.log` 看最后画面
+- [x] 偏好自动流程真机生效 + 「正在载入安装信息」卡死取证（2026-12-26）：
+  - 真机日志：`tui.log` 显示 `检测到有效偏好，直接进入快速流程`、`vm_state=installer`；`net.log` 显示扫描 18 个网络后直接连上偏好 `CMCC-629-5G`，未进向导；`screen-latest.png` 记录到最后画面是安装器窗口「安装 macOS Tahoe / 正在载入安装信息…」（非 panic，`debug=0x100` 下没有 panic 文本），最后两帧完全一致（界面冻结）；`disk.qcow2` 247MB（抹盘已写 APFS 元数据），逻辑大小 24G；`qemu.log` 无错误，QEMU 运行约 5m38s，guest vGPU 驱动在启动后 ~92s 初始化完成（黑屏/日志停顿属 vGPU 初始化）
+  - 发现主机系统时钟比真实时间快约 8 小时（Linux 把 Windows 本地时间 RTC 当 UTC，NTP 未校时），传给 macOS 的 RTC 时间同样偏移；在线恢复安装器（`macOS-Tahoe-online-installer.dmg`）需要 guest 联网向 Apple 拉取安装信息，时间/DNS/guest 网络任一异常都可能卡在「正在载入安装信息」
+  - 修复：`scripts/target-setup.sh` enable `systemd-timesyncd` + `rootfs/etc/systemd/timesyncd.conf.d/99-mac2go.conf`（aliyun/tencent/apple NTP）；`netwizard.sync_clock()` 联网后强制 `timedatectl set-ntp true`/重启 timesyncd 并等同步，失败用 `curl -sI` 的 HTTP Date 兜底 `date -u -s` 校时；`netwizard.ensure_host_dns()` 检测 DNS，无 nameserver 时写 223.5.5.5/119.29.29.29/1.1.1.1 兜底；wizard 快速/完整流程联网后调用并记日志
+  - 新增 `rootfs/usr/local/bin/mac2go-vm-netwatch`（vm-run 后台启动）：每 5s 采样 QEMU 的 host TCP peers（`ss -tnp`）和 CPU ticks 写 `logs/vm-net.log`，用于判断 guest 是否在联网/是否死机；`mac2go logs` 加 `vm-net.log` / `screen-watch.log`
+  - 2026-12-26 已重新构建并增量刷入 U 盘（写入 5819.0MB，保留 `MAC2GO_SHARE`，DONE）
+- [ ] 真机（Ryzen 7 H 255 + Radeon 780M）复测：偏好自动直进 QEMU；抹盘重装停在「正在载入安装信息」是否因校时/网络解决；若仍卡死读 U 盘根分区 `logs/vm-net.log`、`logs/screen-latest.png`、`logs/tui.log`、`logs/net.log`；注意 29G U 盘 p3 仅约 16G 可用，Tahoe 真装需 ≥64G（建议 128G）盘
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
