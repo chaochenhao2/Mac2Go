@@ -128,6 +128,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 修复 v4：`ocimage.py` `PATCH_VERSION="4"`，补 `Base=__ZN11IOPCIBridge13probeBusGatedEP14probeBusParams`，新增 PR #215 `IOPCIIsHotplugPort`（Base `__ZN17IOPCIConfigurator18IOPCIIsHotplugPortEP16IOPCIConfigEntry`），离线测试 config.plist 19024→23425 字节、5 条补丁、Base 正确
   - 自动流程：有效偏好不再显示 2 秒欢迎页，直接 `_fast_boot`；`netwizard.scan_wifi_retry`（最多 3 次、22s、rfkill unblock）冷启动重试扫描；`_wifi_pref_auto` 扫描到偏好 SSID 才连接、连接超时 25s 失败重试一次、扫描完全无结果时按保存凭据直连兜底
   - 屏幕取证：`rootfs/usr/local/bin/mac2go-screen-watch`（`grim` 每 5 秒截屏到 `/var/lib/mac2go/logs/screen-latest.png`，上一帧 `screen-prev.png`）+ `mac2go-vm-run` 后台启动；`packages.txt` 加 `grim`；`target-setup.sh` chmod 列表加入
+  - 2026-12-25 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（写入 6093.0MB，保留 `MAC2GO_SHARE`，DONE）；U 盘 `preferences.json` 仍在（wifi CMCC-629-5G / vgpu / 3072x1920），下次启动应直接自动流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）验证偏好自动流程（下次开机直接自动扫描 WiFi 并进 QEMU，不再进向导）、偏好 WiFi 不可用切有线/询问、安装阶段强制联网；抹盘后重装 macOS 是否不再卡死（v4 补丁 + `debug=0x100`），若仍卡死读 U 盘根分区 `logs/screen-latest.png` / `screen-watch.log` 看最后画面
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
