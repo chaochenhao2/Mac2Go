@@ -1,0 +1,32 @@
+#!/bin/sh
+# 虚拟机运行时每 5 秒截一张 sway 屏幕（含全屏 QEMU/macOS 画面），保留最近两张：
+# /var/lib/mac2go/logs/screen-latest.png 与 screen-prev.png，用于黑屏/卡死/panic 离线取证。
+LOG=/var/lib/mac2go/logs/screen-watch.log
+DIR=/var/lib/mac2go/logs
+mkdir -p "$DIR" 2>/dev/null || true
+log() { echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null || true; }
+
+if ! command -v grim >/dev/null 2>&1; then
+    log "grim 不存在，跳过屏幕采集"
+    exit 0
+fi
+if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    log "WAYLAND_DISPLAY 为空，跳过屏幕采集"
+    exit 0
+fi
+
+log "开始屏幕采集（WAYLAND_DISPLAY=$WAYLAND_DISPLAY XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-}）"
+parent_pid=${PPID:-0}
+while kill -0 "$parent_pid" 2>/dev/null; do
+    if grim "$DIR/screen-tmp.png" >> "$LOG" 2>&1; then
+        if [ -s "$DIR/screen-tmp.png" ]; then
+            [ -f "$DIR/screen-latest.png" ] && mv -f "$DIR/screen-latest.png" "$DIR/screen-prev.png"
+            mv -f "$DIR/screen-tmp.png" "$DIR/screen-latest.png"
+        fi
+    else
+        log "grim 失败 rc=$?"
+        rm -f "$DIR/screen-tmp.png"
+    fi
+    sleep 5
+done
+log "父进程已退出，停止屏幕采集"

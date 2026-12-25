@@ -28,6 +28,7 @@ vulkan-tools
 intel-media-driver
 sway
 swaybg
+grim
 foot
 fontconfig
 wqy-microhei

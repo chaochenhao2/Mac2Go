@@ -111,7 +111,7 @@ fi
 log "叠加 Mac2Go rootfs 文件"
 cp -a "$ROOTFS"/. /
 # 可执行权限
-for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util; do
+for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util mac2go-screen-watch; do
     [ -e "/usr/local/bin/$f" ] && chmod 755 "/usr/local/bin/$f"
 done
 [ -e /usr/local/bin/mac2go-hotkeyd ] && chmod 755 /usr/local/bin/mac2go-hotkeyd

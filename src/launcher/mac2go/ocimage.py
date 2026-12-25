@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-PATCH_VERSION = "3"
+PATCH_VERSION = "4"
 
 ESP_TYPE_GUID = bytes.fromhex("28732ac11ff8d211ba4b00a0c93ec93b")
 
@@ -69,7 +69,7 @@ OC_PATCHES = [
     },
     {
         "Arch": "x86_64",
-        "Base": "",
+        "Base": "__ZN11IOPCIBridge13probeBusGatedEP14probeBusParams",
         "Comment": "CaseySJ | probeBusGated | Disable 10 bit tags | 26.0+ (Mac2Go)",
         "Count": 1,
         "Enabled": True,
@@ -81,6 +81,22 @@ OC_PATCHES = [
         "MinKernel": "25.0.0",
         "Replace": bytes.fromhex("00000200"),
         "ReplaceMask": bytes.fromhex("00000f00"),
+        "Skip": 0,
+    },
+    {
+        "Arch": "x86_64",
+        "Base": "__ZN17IOPCIConfigurator18IOPCIIsHotplugPortEP16IOPCIConfigEntry",
+        "Comment": "CaseySJ | IOPCIIsHotplugPort | Fix PCI bus enumeration on AM5 | 13.0+ (Mac2Go)",
+        "Count": 1,
+        "Enabled": True,
+        "Find": bytes.fromhex("8400754b"),
+        "Identifier": "com.apple.iokit.IOPCIFamily",
+        "Limit": 0,
+        "Mask": bytes.fromhex("ff00ffff"),
+        "MaxKernel": "25.99.99",
+        "MinKernel": "22.0.0",
+        "Replace": bytes.fromhex("0000eb00"),
+        "ReplaceMask": bytes.fromhex("0000ff00"),
         "Skip": 0,
     },
     {
@@ -380,7 +396,7 @@ def patch_raw_image(raw_path: Path, extra_boot_arg: str = "") -> str:
         new_xml = plistlib.dumps(cfg, fmt=plistlib.FMT_XML, sort_keys=False)
         # plistlib 输出可能比原文件大，write_file 会分配新簇
         fat.write_file(ent, new_xml)
-        return f"OC 补丁完成：新增 {added} 条 non-monotonic 补丁，config.plist {ent['size']} -> {len(new_xml)} 字节"
+        return f"OC 补丁完成：写入 {added} 条补丁（AMD_Vanilla 非单调时间 + IOPCIFamily），config.plist {ent['size']} -> {len(new_xml)} 字节"
     finally:
         fat.close()
 

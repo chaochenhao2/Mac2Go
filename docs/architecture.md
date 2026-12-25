@@ -185,8 +185,14 @@ python tools/run_test_vm.py --seconds 80
 
 - 新文件 `paths.preferences_json` = `settings_dir/preferences.json`（共享 exFAT 时为 `Mac2Go/config/preferences.json`，跨重刷保留）。结构：`{"version":1,"auto_start":true,"net":{"kind":"wired|wifi|none","iface":"...","ssid":"..."},"mode":"vgpu|passthrough","resolution":"WxH","gpu_pci":"...","updated_at":...}`。
 - 只有文件存在且字段完整有意义才自动启动：`auto_start == true`、`net.kind` 合法、`mode` 合法、`resolution` 为 `WxH`、`net.kind == "wifi"` 时该 SSID 必须在 `wifi.json` 里已保存密码。**没有有效偏好 → 直接进入现有完整设置向导**（不再显示自动启动页）；完整向导在启动前写入 `preferences.json`。
-- 有效偏好 → 保持 2 秒信息页（无按键自动继续，按任意键进入完整向导）→ `_fast_boot`：
+- 有效偏好 → **不再显示欢迎/自动启动页，直接进入 `_fast_boot`**（要求像 BIOS 一样自动进 QEMU）：
   - 每次 `hwdetect.detect` 重算模式/分辨率；与偏好不同（换电脑）→ 自动适配并写回 `preferences.json`，不弹确认。
-  - 网络按偏好执行：`wifi` 只自动连偏好 SSID（已连接则直接用）；搜不到/连不上时有网线（carrier）就自动切有线并更新偏好，否则弹出 WiFi 选择（可跳过）；`wired` 有线不可用时尝试已保存且可见的 WiFi，否则询问；`none` 不自动联网。
+  - 网络按偏好执行：`wifi` 先 `scan_wifi_retry`（最多 3 次、每次 22s，冷启动网络管理器未就绪也不会直接误判）扫描，找到偏好 SSID 才用保存密码连接（超时 25s，失败非密码错误重试一次）；若扫描完全无结果则直接按保存凭据尝试连接；确实不在范围/连不上时有网线（carrier）就自动切有线并更新偏好，否则弹出 WiFi 选择（可跳过）；`wired` 有线不可用时尝试已保存且可见的 WiFi，否则询问；`none` 不自动联网。
   - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
   - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。
+
+## 4.4 OpenCore 补丁修正与卡死取证（2026-12-25）
+
+- 补丁版本 4（`ocimage.PATCH_VERSION="4"`）：版本 3 的 `IOPCIFamily probeBusGated` 漏写了 `Base` 符号名（`__ZN11IOPCIBridge13probeBusGatedEP14probeBusParams`），OpenCore 会在整个 kext 里匹配可能打错位置；已补上 `Base`，并加入 PR #215 的 `IOPCIIsHotplugPort | Fix PCI bus enumeration on AM5 | 13.0+`（Base `__ZN17IOPCIConfigurator18IOPCIIsHotplugPortEP16IOPCIConfigEntry`）。`debug=0x100` 会让 panic 停在屏幕而不是自动重启（解释了“这次卡死不是重启”）。
+- 屏幕取证：`mac2go-vm-run` 启动 `/usr/local/bin/mac2go-screen-watch`，QEMU 运行期间 `grim` 每 5 秒截屏覆盖 `logs/screen-latest.png`（上一帧留 `screen-prev.png`），日志 `logs/screen-watch.log`；`packages.txt` 增加 `grim`。真机若仍卡死，读取 U 盘根分区 `/var/lib/mac2go/logs/` 即可看到最后画面/panic 文本。
+- 已知耗时：`qemu.log` 显示 QEMU 启动后约 70–120 秒 Reims vGPU guest kext 才完成驱动初始化（`the guest's driver went on ... after its read of VERSION`），期间 `-v` 日志会停住，属于 vGPU 初始化而非死机；`ocimage` 在补丁版本变化后的首次启动需把 `opencore.qcow2` 转 raw 并改写（~40s），之后命中 `.mac2go-oc-patched` 标记会跳过。

@@ -221,6 +221,8 @@ def connect_wired(iface: str, timeout: float = 30) -> tuple[bool, str]:
 
 def scan_wifi(iface: str, timeout: float = 25) -> tuple[list[dict], str]:
     """扫描附近 WiFi。返回 (网络列表, 错误信息)。"""
+    if shutil.which("rfkill"):
+        run_cmd(priv() + ["rfkill", "unblock", "wifi"], timeout=5)
     nm_run(["radio", "wifi", "on"], timeout=8)
     nm_run(["device", "set", iface, "managed", "yes"], timeout=8)
     rc, out = nm_run(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi", "list",
@@ -251,6 +253,22 @@ def scan_wifi(iface: str, timeout: float = 25) -> tuple[list[dict], str]:
         detail = out.splitlines()[-1] if out else "扫描失败"
         return [], detail
     return sorted(nets.values(), key=lambda n: n["signal"], reverse=True), ""
+
+
+def scan_wifi_retry(iface: str, attempts: int = 3, timeout: float = 22) -> tuple[list[dict], str]:
+    """冷启动时 NetworkManager / 网卡可能还没就绪：多次扫描直到拿到结果。"""
+    nets: list[dict] = []
+    err = ""
+    for i in range(max(1, attempts)):
+        nets, err = scan_wifi(iface, timeout=timeout)
+        if nets:
+            if i:
+                _net_log(f"scan_wifi_retry 第 {i + 1}/{attempts} 次成功，发现 {len(nets)} 个网络")
+            return nets, ""
+        _net_log(f"scan_wifi_retry 第 {i + 1}/{attempts} 次无结果 err={err!r}")
+        if i + 1 < attempts:
+            time.sleep(2)
+    return nets, err
 
 
 def nm_profiles() -> set[str]:
