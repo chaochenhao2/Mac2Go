@@ -485,6 +485,11 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
             store.save_preferences(pref)
 
     apply_net(net)
+    if net.kind in ("wired", "wifi"):
+        dns_msg = netwizard.ensure_host_dns()
+        _log_auto_net(f"主机网络诊断：online={netwizard.is_online()} dns={dns_msg}")
+        clock_msg = netwizard.sync_clock()
+        _tui_log(paths, f"时钟同步：{clock_msg}")
     while True:
         ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
         if ok:
@@ -600,6 +605,11 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
             else:
                 store.update_state(last_net="none")
 
+        if net.kind in ("wired", "wifi"):
+            dns_msg = netwizard.ensure_host_dns()
+            _log_auto_net(f"主机网络诊断：online={netwizard.is_online()} dns={dns_msg}")
+            clock_msg = netwizard.sync_clock()
+            _tui_log(paths, f"时钟同步：{clock_msg}")
         while True:
             ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
             if ok:

@@ -111,7 +111,7 @@ fi
 log "叠加 Mac2Go rootfs 文件"
 cp -a "$ROOTFS"/. /
 # 可执行权限
-for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util mac2go-screen-watch; do
+for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util mac2go-screen-watch mac2go-vm-netwatch; do
     [ -e "/usr/local/bin/$f" ] && chmod 755 "/usr/local/bin/$f"
 done
 [ -e /usr/local/bin/mac2go-hotkeyd ] && chmod 755 /usr/local/bin/mac2go-hotkeyd
@@ -131,6 +131,8 @@ log "启用 systemd 单元"
 systemctl mask systemd-firstboot.service || true
 systemctl enable mac2go-data.service mac2go-live-user.service mac2go-hotkeyd.service
 systemctl enable NetworkManager.service
+# 联网后 NTP 校时（避免 RTC 被当成 UTC 导致系统/传给 macOS 的时间偏移）
+systemctl enable systemd-timesyncd.service
 systemctl enable getty@tty1.service getty@tty2.service || true
 # 不需要 sshd 常驻（调试时可由 tty2 手动 systemctl start sshd）
 systemctl disable sshd.service 2>/dev/null || true

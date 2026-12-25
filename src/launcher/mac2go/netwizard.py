@@ -203,6 +203,88 @@ def is_online() -> bool:
     return False
 
 
+def _dns_resolves() -> bool:
+    for name in ("osrecovery.apple.com", "www.apple.com", "www.baidu.com"):
+        rc, out = run_cmd(["getent", "hosts", name], timeout=6)
+        if rc == 0 and out.strip():
+            return True
+    return False
+
+
+def ensure_host_dns() -> str:
+    """确认主机 DNS 可用（QEMU 用户态网络的 guest DNS 依赖主机 /etc/resolv.conf）。
+
+    无线连接后若 /etc/resolv.conf 为空或只有注释，写入国内公共 DNS 兜底并复测。
+    """
+    if _dns_resolves():
+        return "DNS 正常"
+    try:
+        cur = Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        cur = ""
+    _net_log(f"DNS 解析失败，当前 /etc/resolv.conf={cur[:240]!r}")
+    if "nameserver" not in cur:
+        content = "# Mac2Go fallback DNS\nnameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 1.1.1.1\n"
+        safe = content.replace("'", "'\\''")
+        rc, out = run_cmd(priv() + ["sh", "-c", f"printf '%s' '{safe}' > /etc/resolv.conf"], timeout=5)
+        _net_log(f"写入兜底 DNS: rc={rc} out={out[:120]!r}")
+        if _dns_resolves():
+            return "已写入兜底 DNS 并可解析"
+    return "DNS 仍不可用"
+
+
+_clock_synced = False
+
+
+def _utc_now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime())
+
+
+def sync_clock(wait: float = 10) -> str:
+    """联网后强制校时（systemd-timesyncd → HTTP Date 兜底），保证传给 macOS 的 RTC 时间正确。"""
+    global _clock_synced
+    before = _utc_now()
+    p = priv()
+    run_cmd(p + ["timedatectl", "set-ntp", "true"], timeout=8)
+    run_cmd(p + ["systemctl", "restart", "systemd-timesyncd"], timeout=12)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        rc, out = run_cmd(["timedatectl", "show", "-p", "NTPSynchronized", "--value"], timeout=5)
+        if rc == 0 and out.strip().lower() == "yes":
+            _clock_synced = True
+            after = _utc_now()
+            _net_log(f"时钟同步成功（NTP）：UTC {before} -> {after}")
+            return f"NTP 已同步（UTC {after}）"
+        time.sleep(1)
+    # HTTP Date 兜底（NTP 被网络阻断或服务不可用时）
+    from email.utils import parsedate_to_datetime
+    from datetime import timezone as _tz
+    for url in ("https://www.baidu.com", "https://www.apple.com", "https://osrecovery.apple.com"):
+        rc, out = run_cmd(["curl", "-sI", "--max-time", "8", url], timeout=12)
+        if rc != 0 or not out:
+            _net_log(f"HTTP 校时请求失败 {url}: rc={rc} {out[:100]!r}")
+            continue
+        for line in out.splitlines():
+            if line.lower().startswith("date:"):
+                raw = line.split(":", 1)[1].strip()
+                try:
+                    dt = parsedate_to_datetime(raw).astimezone(_tz.utc)
+                    iso = dt.strftime("%Y-%m-%d %H:%M:%S")
+                    rc2, out2 = run_cmd(p + ["date", "-u", "-s", iso], timeout=8)
+                    _net_log(f"HTTP Date 校时 {url}: {raw!r} -> UTC {iso} rc={rc2} {out2[:80]!r}")
+                    if rc2 == 0:
+                        run_cmd(p + ["hwclock", "--systohc", "--utc"], timeout=8)
+                        _clock_synced = True
+                        after = _utc_now()
+                        return f"已用 HTTP Date 校时（UTC {before} -> {after}）"
+                except Exception as exc:
+                    _net_log(f"解析 HTTP Date 失败: {exc!r}")
+                break
+    after = _utc_now()
+    _net_log(f"时钟同步失败，保持 UTC {after}")
+    return f"时钟未同步（UTC {after}）"
+
+
 # ---------------------------------------------------------------- 有线
 
 def connect_wired(iface: str, timeout: float = 30) -> tuple[bool, str]:

@@ -16,4 +16,8 @@ export PYTHONPATH="/usr/local/lib/mac2go${PYTHONPATH:+:$PYTHONPATH}"
 if [ -x /usr/local/bin/mac2go-screen-watch ]; then
     /usr/local/bin/mac2go-screen-watch &
 fi
+# 后台采样 QEMU 网络连接 / CPU 占用，判断卡死时 guest 是否还在联网/干活
+if [ -x /usr/local/bin/mac2go-vm-netwatch ]; then
+    /usr/local/bin/mac2go-vm-netwatch &
+fi
 exec /usr/bin/python3 -u -m mac2go vm-start

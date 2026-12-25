@@ -87,7 +87,8 @@ def cmd_status() -> int:
 
 def cmd_logs() -> int:
     paths = Paths()
-    for name in ("tui.log", "vm-start.log", "last-error.txt", "vm-start-crash.log", "tui-crash.log", "net.log"):
+    for name in ("tui.log", "vm-start.log", "last-error.txt", "vm-start-crash.log", "tui-crash.log",
+                 "net.log", "vm-net.log", "screen-watch.log"):
         p = paths.logs_dir / name
         if p.exists() and p.stat().st_size > 0:
             print(f"===== {p} =====")

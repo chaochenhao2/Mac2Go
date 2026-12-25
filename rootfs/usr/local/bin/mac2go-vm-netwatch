@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+"""虚拟机运行期间采样主机侧 QEMU 网络连接 / CPU 占用，写到 logs/vm-net.log。
+
+用于判断卡死时 guest 是否在联网（例如 macOS 在线安装器拉取 Apple 安装信息），
+以及 guest 是否还在占用 CPU（是否真的死机）。
+"""
+
+import os
+import subprocess
+import time
+from pathlib import Path
+
+LOG = Path("/var/lib/mac2go/logs/vm-net.log")
+
+
+def log(line: str) -> None:
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG, "a", encoding="utf-8", errors="replace") as f:
+            f.write(time.strftime("%F %T ") + line + "\n")
+    except OSError:
+        pass
+
+
+def run(cmd: list[str], timeout: float = 5) -> str:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, errors="replace")
+        return p.stdout or ""
+    except Exception:
+        return ""
+
+
+def qemu_pids() -> list[int]:
+    out = run(["pgrep", "-f", "qemu-system-x86_64"])
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+def cpu_ticks(pid: int) -> int:
+    try:
+        parts = Path(f"/proc/{pid}/stat").read_text().split()
+        return int(parts[13]) + int(parts[14])
+    except Exception:
+        return 0
+
+
+def endpoints() -> list[str]:
+    out = run(["ss", "-tnp"])
+    res: set[str] = set()
+    for line in out.splitlines():
+        if "qemu-system" not in line:
+            continue
+        cols = line.split()
+        if len(cols) >= 5:
+            res.add(cols[4])
+    return sorted(res)
+
+
+def main() -> None:
+    parent = os.getppid()
+    log(f"=== netwatch 开始（parent={parent}）===")
+    try:
+        resolv = Path("/etc/resolv.conf").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        resolv = ""
+    log("resolv.conf: " + resolv.replace("\n", " | "))
+    dns = run(["getent", "hosts", "osrecovery.apple.com"]).strip().replace("\n", "; ")
+    log(f"getent osrecovery.apple.com: {dns or '(失败)'}")
+    last_cpu: dict[int, int] = {}
+    last_eps: list[str] = []
+    while True:
+        try:
+            os.kill(parent, 0)
+        except OSError:
+            break
+        pids = qemu_pids()
+        ticks = {}
+        for p in pids:
+            t = cpu_ticks(p)
+            ticks[p] = t - last_cpu.get(p, t)
+            last_cpu[p] = t
+        eps = endpoints()
+        if eps != last_eps or sum(ticks.values()) == 0:
+            log(f"qemu_pids={pids} cpu_ticks_5s={sum(ticks.values())} peers={eps if eps else 'none'}")
+            last_eps = eps
+        time.sleep(5)
+    log("=== netwatch 结束 ===")
+
+
+if __name__ == "__main__":
+    main()
