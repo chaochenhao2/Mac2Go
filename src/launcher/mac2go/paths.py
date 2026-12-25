@@ -119,6 +119,8 @@ class Paths:
 
         self.wifi_json = self.settings_dir / "wifi.json"
         self.state_json = self.settings_dir / "state.json"
+        # 启动偏好（网络 / 模式 / 分辨率 / 自动启动开关）：存在且通过校验才自动启动
+        self.preferences_json = self.settings_dir / "preferences.json"
         # reims-ctl 的注册表（vms.toml / install.toml 等）也放到共享分区，重刷系统镜像后
         # 仍能认出 p3 上的现有 VM，不会因为丢注册表把已下载/已安装的 VM 当作空盘重建。
         self.xdg_config_dir = self.settings_dir

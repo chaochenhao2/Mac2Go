@@ -17,7 +17,7 @@ ENTER_KEYS = ("\n", "\r", curses.KEY_ENTER)
 
 def run_tui() -> None:
     paths = Paths()
-    store = Store(paths.wifi_json, paths.state_json)
+    store = Store(paths.wifi_json, paths.state_json, paths.preferences_json)
     curses.wrapper(_main, paths, store)
 
 
@@ -209,62 +209,233 @@ def _log_auto_net(msg: str) -> None:
         pass
 
 
-def _fast_net(ui: tui.UI, store: Store) -> netwizard.NetResult:
-    """省按键联网：已有连接直接用；有线自动连；已保存 WiFi 自动连；都不行才弹 WiFi 选择。"""
-    if not netwizard.has_nmcli():
-        return netwizard.NetResult("none")
-    ifaces = netwizard.classify_interfaces()
+def _pref_valid(pref, store: Store) -> tuple[bool, str]:
+    """偏好文件存在且字段完整、有意义才允许自动启动。"""
+    if not isinstance(pref, dict):
+        return False, "未找到偏好文件 preferences.json"
+    if pref.get("auto_start") is not True:
+        return False, "偏好里自动启动已关闭"
+    net = pref.get("net")
+    if not isinstance(net, dict):
+        return False, "偏好缺少网络配置"
+    kind = net.get("kind")
+    if kind not in ("wired", "wifi", "none"):
+        return False, "偏好里的网络类型无效"
+    if kind == "wifi":
+        ssid = str(net.get("ssid") or "")
+        if not ssid:
+            return False, "偏好 WiFi 缺少 SSID"
+        if ssid not in store.wifi_map():
+            return False, f"偏好 WiFi「{ssid}」没有保存密码"
+    if pref.get("mode") not in ("vgpu", "passthrough"):
+        return False, "偏好缺少有效的显卡模式"
+    res = str(pref.get("resolution") or "")
+    parts = res.split("x")
+    if len(parts) != 2 or not all(p.isdigit() and int(p) > 0 for p in parts):
+        return False, "偏好缺少有效分辨率"
+    return True, ""
+
+
+def _make_pref(net: netwizard.NetResult, mode: str, resolution: str, gpu_pci: str) -> dict:
+    return {
+        "version": 1,
+        "auto_start": True,
+        "net": {
+            "kind": net.kind,
+            "iface": net.iface,
+            "ssid": net.ssid if net.kind == "wifi" else "",
+        },
+        "mode": mode,
+        "resolution": resolution,
+        "gpu_pci": gpu_pci,
+    }
+
+
+def _wired_auto(ui: tui.UI, ifaces: dict, label: str = "自动网络") -> netwizard.NetResult | None:
+    """有网线（carrier）就自动用有线联网；没有或失败返回 None。"""
     wired_up = [w for w in ifaces["wired"] if w["carrier"]]
-    if wired_up:
-        iface = wired_up[0]["name"]
-        if netwizard.ipv4_of(iface):
-            _log_auto_net(f"网络：有线 {iface} 已联网")
-            return netwizard.NetResult("wired", iface, online=netwizard.is_online())
-        ui.busy("启动 macOS", "连接网络", f"检测到有线网络 {iface}，正在连接…")
-        ok, msg = netwizard.connect_wired(iface, timeout=12)
-        _log_auto_net(f"自动网络（有线 {iface}）：{ok} {msg}")
-        if ok:
-            return netwizard.NetResult("wired", iface, online=netwizard.is_online(), detail=msg)
+    if not wired_up:
+        return None
+    iface = wired_up[0]["name"]
+    if netwizard.ipv4_of(iface):
+        _log_auto_net(f"{label}：有线 {iface} 已联网")
+        return netwizard.NetResult("wired", iface, online=netwizard.is_online())
+    ui.busy("启动 macOS", "连接网络", f"检测到有线网络 {iface}，正在连接…")
+    ok, msg = netwizard.connect_wired(iface, timeout=12)
+    _log_auto_net(f"{label}（有线 {iface}）：{ok} {msg}")
+    if ok:
+        return netwizard.NetResult("wired", iface, online=netwizard.is_online(), detail=msg)
+    return None
+
+
+def _wifi_connect_entry(ui: tui.UI, store: Store, entry: dict, iface: str,
+                        wifi_names: list[str]) -> netwizard.NetResult | None:
+    ssid = str(entry.get("ssid") or "")
+    if not ssid:
+        return None
+    hidden = bool(entry.get("hidden", False))
+    saved_iface = str(entry.get("iface") or "")
+    use_iface = saved_iface if saved_iface in wifi_names else iface
+    ui.busy("启动 macOS", "连接网络", f"正在连接已保存的 WiFi：{ssid}…")
+    ok, msg = netwizard.connect_wifi(use_iface, ssid, entry.get("psk") or None,
+                                     hidden=hidden, timeout=12)
+    _log_auto_net(f"自动网络（WiFi {ssid}）：{ok} {msg}")
+    if ok:
+        store.save_wifi(ssid, entry.get("psk") or "", hidden=hidden,
+                        security=str(entry.get("security") or ""), iface=use_iface)
+        return netwizard.NetResult("wifi", use_iface, ssid, netwizard.is_online(), msg)
+    return None
+
+
+def _wifi_pref_auto(ui: tui.UI, store: Store, pref_net: dict, ifaces: dict) -> netwizard.NetResult | None:
+    """按偏好 WiFi 自动联网：只自动连偏好写的那个 SSID；不在范围/连不上返回 None。"""
     wifi_names = [w["name"] for w in ifaces["wireless"]]
-    if wifi_names:
-        iface = wifi_names[0]
-        cur = _wifi_current(iface)
-        if cur and netwizard.ipv4_of(iface):
-            _log_auto_net(f"网络：WiFi {cur} 已连接")
-            return netwizard.NetResult("wifi", iface, cur, online=netwizard.is_online())
-        # 先快速看附近有哪些网络：不在范围内的已保存 WiFi 直接跳过，避免白等超时
-        scanned, _err = netwizard.scan_wifi(iface, timeout=12)
-        visible = {n["ssid"] for n in scanned}
-        tried = 0
-        for entry in store.wifi_entries():
-            ssid = str(entry.get("ssid") or "")
-            if not ssid:
-                continue
-            if visible and not bool(entry.get("hidden", False)) and ssid not in visible:
-                continue
-            if tried >= 2:
+    if not wifi_names:
+        return None
+    iface = wifi_names[0]
+    cur = _wifi_current(iface)
+    if cur and netwizard.ipv4_of(iface):
+        _log_auto_net(f"自动网络：WiFi {cur} 已连接")
+        return netwizard.NetResult("wifi", iface, cur, online=netwizard.is_online())
+    pref_ssid = str(pref_net.get("ssid") or "")
+    if not pref_ssid:
+        return None
+    saved = store.wifi_map()
+    entry = saved.get(pref_ssid)
+    # 先扫描可见网络，避免不在范围内白等超时
+    scanned, _err = netwizard.scan_wifi(iface, timeout=12)
+    visible = {n["ssid"] for n in scanned}
+    if entry is not None:
+        hidden = bool(entry.get("hidden", False))
+        if pref_ssid not in visible and not hidden:
+            _log_auto_net(f"偏好 WiFi {pref_ssid} 不在扫描结果中")
+            return None
+        return _wifi_connect_entry(ui, store, entry, iface, wifi_names)
+    if pref_ssid in visible:
+        # wifi.json 里没密码（可能只在 NetworkManager 里有配置）：尝试用现有配置连接
+        return _wifi_connect_entry(ui, store, {"ssid": pref_ssid}, iface, wifi_names)
+    _log_auto_net(f"偏好 WiFi {pref_ssid} 不在扫描结果中")
+    return None
+
+
+def _wifi_any_auto(ui: tui.UI, store: Store, ifaces: dict, prefer_ssid: str = "") -> netwizard.NetResult | None:
+    """自动尝试已保存且可见的 WiFi（偏好 SSID 优先，最多尝试 2 个）。"""
+    wifi_names = [w["name"] for w in ifaces["wireless"]]
+    if not wifi_names:
+        return None
+    iface = wifi_names[0]
+    cur = _wifi_current(iface)
+    if cur and netwizard.ipv4_of(iface):
+        _log_auto_net(f"自动网络：WiFi {cur} 已连接")
+        return netwizard.NetResult("wifi", iface, cur, online=netwizard.is_online())
+    scanned, _err = netwizard.scan_wifi(iface, timeout=12)
+    visible = {n["ssid"] for n in scanned}
+    entries = sorted(store.wifi_entries(), key=lambda e: (0 if e.get("ssid") == prefer_ssid else 1))
+    tried = 0
+    for entry in entries:
+        ssid = str(entry.get("ssid") or "")
+        if not ssid:
+            continue
+        if not bool(entry.get("hidden", False)) and ssid not in visible:
+            continue
+        if tried >= 2:
+            break
+        tried += 1
+        net = _wifi_connect_entry(ui, store, entry, iface, wifi_names)
+        if net:
+            return net
+    return None
+
+
+def _ask_net(ui: tui.UI, store: Store, ifaces: dict, require_net: bool,
+             reason: str = "") -> netwizard.NetResult | None:
+    """自动联网失败后询问用户：有线不行就弹 WiFi 选择；返回 None 表示用户退出。"""
+    while True:
+        net = _wired_auto(ui, ifaces, "自动网络（有线）")
+        if net:
+            return net
+        wifi_names = [w["name"] for w in ifaces["wireless"]]
+        if wifi_names:
+            _log_auto_net("弹出 WiFi 选择" + (f"（{reason}）" if reason else ""))
+            net = netwizard.wifi_picker(ui, store, wifi_names[0])
+            if net.kind != "none":
+                return net
+            if not require_net:
+                return net
+        if not require_net:
+            return netwizard.NetResult("none")
+        lines: list[tuple[str, int]] = []
+        if reason:
+            lines.append((reason, tui.C_WARN))
+            lines.append(("", 0))
+        lines += [
+            ("当前处于 macOS 安装阶段，必须联网才能继续下载/安装。", tui.C_ERR),
+            ("", 0),
+            ("请插上网线，或选择可用的 WiFi。", 0),
+        ]
+        key = ui.info_page("网络", "安装阶段必须联网", lines, hints="Enter 重新检测   Q 退出到终端")
+        if key in ("q", "Q", "\x1b"):
+            return None
+        ifaces = netwizard.classify_interfaces()
+
+
+def _pref_net_flow(ui: tui.UI, store: Store, pref: dict, require_net: bool) -> netwizard.NetResult | None:
+    """按偏好联网。返回 None 表示在“安装阶段必须联网”页面用户选择退出。"""
+    pref_net = pref.get("net") if isinstance(pref.get("net"), dict) else {}
+    kind = pref_net.get("kind", "none")
+    if kind not in ("wired", "wifi", "none"):
+        kind = "none"
+    if not netwizard.has_nmcli():
+        if not require_net:
+            return netwizard.NetResult("none")
+        while True:
+            key = ui.info_page("网络", "安装阶段必须联网", [
+                ("系统中找不到 nmcli，无法管理网络。", tui.C_ERR),
+                ("当前处于 macOS 安装阶段，必须联网才能继续。", 0),
+            ], hints="R 重试   Q 退出到终端")
+            if key in ("q", "Q", "\x1b"):
+                return None
+            if netwizard.has_nmcli():
                 break
-            tried += 1
-            saved_iface = str(entry.get("iface") or "")
-            use_iface = saved_iface if saved_iface in wifi_names else iface
-            ui.busy("启动 macOS", "连接网络", f"正在连接已保存的 WiFi：{ssid}…")
-            ok, msg = netwizard.connect_wifi(
-                use_iface, ssid, entry.get("psk") or None,
-                hidden=bool(entry.get("hidden", False)), timeout=12,
-            )
-            _log_auto_net(f"自动网络（WiFi {ssid}）：{ok} {msg}")
-            if ok:
-                store.save_wifi(ssid, entry.get("psk") or "", hidden=bool(entry.get("hidden", False)),
-                                security=str(entry.get("security") or ""), iface=use_iface)
-                return netwizard.NetResult("wifi", use_iface, ssid, netwizard.is_online(), msg)
-        _log_auto_net("已保存 WiFi 都不可用，弹出 WiFi 选择")
-        return netwizard.wifi_picker(ui, store, iface)
+    ifaces = netwizard.classify_interfaces()
+    if kind == "wired":
+        net = _wired_auto(ui, ifaces, "自动网络（偏好：有线）")
+        if net:
+            return net
+        _log_auto_net("偏好有线不可用，尝试已保存 WiFi")
+        net = _wifi_any_auto(ui, store, ifaces, prefer_ssid=str(pref_net.get("ssid") or ""))
+        if net:
+            return net
+        if require_net:
+            return _ask_net(ui, store, ifaces, True, "偏好有线不可用")
+        _log_auto_net("偏好有线/无线均不可用，已安装系统离线启动")
+        return netwizard.NetResult("none")
+    if kind == "wifi":
+        net = _wifi_pref_auto(ui, store, pref_net, ifaces)
+        if net:
+            return net
+        # 偏好 WiFi 没搜到/连不上：有网线就自动切有线
+        net = _wired_auto(ui, ifaces, "偏好 WiFi 不可用，自动切有线")
+        if net:
+            return net
+        _log_auto_net("偏好 WiFi 不可用且没有可用的有线网络")
+        return _ask_net(ui, store, ifaces, require_net, "偏好 WiFi 不在范围内或无法连接，且没有插网线")
+    # 偏好不自动联网
+    if require_net:
+        return _ask_net(ui, store, ifaces, True, "偏好未指定网络")
     return netwizard.NetResult("none")
 
 
-def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState, hw: dict) -> None:
-    """无按键主流程：KVM 检查 → 自动/最少交互联网 → ensure_vm → 直接全屏启动。"""
+def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
+               hw: dict, pref: dict) -> None:
+    """有有效偏好时的无按键主流程：换电脑自动适配 → KVM 检查 → 按偏好联网 → ensure_vm → 全屏启动。"""
     mode, resolution, gpu_pci = _hw_choice(hw)
+    # 换电脑：分辨率 / GPU 能力变化时自动适配并把新偏好写回，不弹确认
+    if (pref.get("mode") != mode or pref.get("resolution") != resolution
+            or str(pref.get("gpu_pci") or "") != gpu_pci):
+        _tui_log(paths, f"硬件变化，自动适配偏好：{pref.get('mode')}@{pref.get('resolution')} → {mode}@{resolution}")
+        pref["mode"], pref["resolution"], pref["gpu_pci"] = mode, resolution, gpu_pci
+        store.save_preferences(pref)
     while True:
         kvm_ok, kvm_msg = vmm.host_prepare(paths)
         if kvm_ok:
@@ -278,14 +449,31 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState, hw
         if key not in ("r", "R"):
             _quit(ui)
             return
-    _tui_log(paths, f"快速流程：开始联网（mode={mode}, 分辨率={resolution}, vm_state={vm_state.kind}）")
-    net = _fast_net(ui, store)
-    if net.kind == "wired":
-        store.update_state(last_net="wired", last_iface=net.iface)
-    elif net.kind == "wifi":
-        store.update_state(last_net="wifi", last_iface=net.iface, last_ssid=net.ssid)
-    else:
-        store.update_state(last_net="none")
+    # 安装阶段（未装好 / installer 安装盘）必须联网；已装好的系统可离线启动
+    require_net = vm_state.kind not in ("installed", "importable")
+    _tui_log(paths, f"快速流程：按偏好联网（mode={mode}, 分辨率={resolution}, "
+                    f"vm_state={vm_state.kind}, 必须联网={require_net}）")
+    net = _pref_net_flow(ui, store, pref, require_net)
+    if net is None:
+        _quit(ui)
+        return
+
+    def apply_net(res: netwizard.NetResult) -> None:
+        if res.kind == "wired":
+            store.update_state(last_net="wired", last_iface=res.iface, last_ssid="")
+        elif res.kind == "wifi":
+            store.update_state(last_net="wifi", last_iface=res.iface, last_ssid=res.ssid)
+        else:
+            store.update_state(last_net="none")
+        if res.kind in ("wired", "wifi"):
+            pref["net"] = {
+                "kind": res.kind,
+                "iface": res.iface,
+                "ssid": res.ssid if res.kind == "wifi" else "",
+            }
+            store.save_preferences(pref)
+
+    apply_net(net)
     while True:
         ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
         if ok:
@@ -299,13 +487,11 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState, hw
             ("如果是首次运行，需要联网才能向 Apple 下载恢复镜像。", tui.C_DIM),
         ], hints="R 重试   N 重新选择网络   Q 退出到终端")
         if key in ("n", "N"):
-            net = _fast_net(ui, store)
-            if net.kind == "wired":
-                store.update_state(last_net="wired", last_iface=net.iface)
-            elif net.kind == "wifi":
-                store.update_state(last_net="wifi", last_iface=net.iface, last_ssid=net.ssid)
-            else:
-                store.update_state(last_net="none")
+            net = _pref_net_flow(ui, store, pref, True)
+            if net is None:
+                _quit(ui)
+                return
+            apply_net(net)
             continue
         if key not in ("r", "R"):
             _quit(ui)
@@ -320,6 +506,8 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState, hw
     }
     vmm.write_launch(payload)
     store.update_state(last_mode=mode, last_resolution=resolution, last_gpu_pci=gpu_pci)
+    pref["mode"], pref["resolution"], pref["gpu_pci"] = mode, resolution, gpu_pci
+    store.save_preferences(pref)
     _tui_log(paths, f"启动 macOS：mode={mode} 分辨率={resolution} 网络={net.kind}")
     ui.busy("启动 macOS", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
     vmm.spawn_vm(paths)
@@ -329,42 +517,43 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState, hw
 def _main(stdscr, paths: Paths, store: Store) -> None:
     ui = tui.UI(stdscr)
     try:
-        if os.environ.get("MAC2GO_WIZARD") != "1":
+        # 偏好判定：只有 preferences.json 存在且字段完整、有意义（WiFi 已保存密码等）才自动启动；
+        # 没有有效偏好直接进入完整设置向导（不显示自动启动欢迎页）。
+        pref = store.preferences()
+        pref_ok, pref_reason = _pref_valid(pref, store)
+        force_wizard = os.environ.get("MAC2GO_WIZARD") == "1"
+        if pref_ok and not force_wizard:
             vm_now = vmm.inspect_vm(paths)
             hw_now = hwdetect.detect(paths)
-            st = store.state()
-            configured = (
-                vm_now.kind in ("installed", "installer", "importable")
-                and bool(st.get("last_mode")) and bool(st.get("last_resolution"))
-            )
             mode, resolution, _gpu = _hw_choice(hw_now)
             mode_label = "GPU 直通（vfio-pci）" if mode == "passthrough" else "Reims vGPU"
-            lines: list[tuple[str, int]] = []
-            if configured:
-                lines.append(("检测到已配置好的 macOS，马上自动启动", tui.C_OK))
-                lines.append((vm_now.detail, 0))
+            pnet = pref.get("net") if isinstance(pref.get("net"), dict) else {}
+            pkind = pnet.get("kind")
+            if pkind == "wifi":
+                net_desc = f"自动连接已保存的 WiFi「{pnet.get('ssid', '')}」（不可用时切有线或询问）"
+            elif pkind == "wired":
+                net_desc = "优先自动使用有线（不可用时尝试已保存 WiFi）"
             else:
-                lines.append(("首次使用：接下来只需选择网络，其余全自动", tui.C_OK))
-                lines.append(("偏好（网络、模式、分辨率）会写入移动硬盘，下次开机只会在换网络时询问", tui.C_DIM))
-            lines += [
+                net_desc = "不自动联网（安装阶段会要求联网）"
+            lines: list[tuple[str, int]] = [
+                ("检测到有效偏好，马上自动启动", tui.C_OK),
+                (f"网络：{net_desc}", 0),
+                (f"硬件：{mode_label} · 分辨率 {resolution}（换电脑会自动适配并更新偏好）", 0),
                 ("", 0),
-                (f"硬件：{mode_label} · 分辨率 {resolution}（换电脑会自动适配）", 0),
+                (vm_now.detail, 0),
             ]
-            if configured:
-                if st.get("last_net") == "wifi":
-                    lines.append((f"网络：自动连接已保存的 WiFi「{st.get('last_ssid','')}」，不可用时再弹出选择", 0))
-                elif st.get("last_net") == "wired":
-                    lines.append(("网络：优先自动使用有线，否则自动连已保存 WiFi", 0))
-            if vm_now.kind in ("fresh", "installer") or not configured:
+            if vm_now.kind in ("fresh", "installer", "stale"):
                 lines.append(("提示：进入 Recovery 后先用磁盘工具抹掉虚拟磁盘（APFS/GUID），再重新安装 macOS", tui.C_DIM))
             lines.append(("无需按 Enter；2 秒内按任意键才进入完整设置向导", tui.C_DIM))
-            key = ui.info_page("自动启动" if configured else "欢迎", "Mac2Go", lines,
-                               hints="2 秒后自动继续…", timeout_ms=2000)
+            key = ui.info_page("自动启动", "Mac2Go", lines, hints="2 秒后自动继续…", timeout_ms=2000)
             if key is None:
-                _tui_log(paths, "进入快速流程")
-                _fast_boot(ui, paths, store, vm_now, hw_now)
+                _tui_log(paths, "检测到有效偏好，进入快速流程")
+                _fast_boot(ui, paths, store, vm_now, hw_now, pref)
                 return
-            _tui_log(paths, f"欢迎页按键 {key!r}，进入完整设置向导")
+            _tui_log(paths, f"自动启动页按键 {key!r}，进入完整设置向导")
+        else:
+            why = "MAC2GO_WIZARD=1" if (pref_ok and force_wizard) else pref_reason
+            _tui_log(paths, f"未自动启动（{why}），进入完整设置向导")
         if not _splash(ui, paths):
             _quit(ui)
             return
@@ -405,6 +594,21 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
         if key in ("q", "Q", "\x1b"):
             _quit(ui)
             return
+
+        # 安装阶段（首次/安装盘）必须联网；已装好的系统允许离线
+        if vm_state.kind not in ("installed", "importable") and net.kind == "none":
+            _log_auto_net("完整向导：安装阶段必须联网，重新选择网络")
+            net = _ask_net(ui, store, netwizard.classify_interfaces(), True,
+                           "之前跳过了网络，但安装阶段必须联网")
+            if net is None:
+                _quit(ui)
+                return
+            if net.kind == "wired":
+                store.update_state(last_net="wired", last_iface=net.iface, last_ssid="")
+            elif net.kind == "wifi":
+                store.update_state(last_net="wifi", last_iface=net.iface, last_ssid=net.ssid)
+            else:
+                store.update_state(last_net="none")
 
         while True:
             ok, msg = vmm.ensure_vm(ui, paths, mode, resolution)
@@ -457,6 +661,9 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
             _quit(ui)
             return
 
+        # 完整向导完成 → 写入 preferences.json，下次开机按偏好自动进入
+        store.save_preferences(_make_pref(net, mode, resolution, gpu_pci))
+        _tui_log(paths, f"写入启动偏好：网络={net.kind} 模式={mode} 分辨率={resolution}")
         ui.busy("3/3 虚拟机", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
         vmm.spawn_vm(paths)
         _tui_log(paths, "spawn_vm 已调用，等待 vm-run 接管")

@@ -180,3 +180,13 @@ python tools/run_test_vm.py --seconds 80
 - 完整交互向导仍保留：在 2 秒信息页按任意键，或 `MAC2GO_WIZARD=1`。
 - 完整向导里连接 WiFi/有线成功后也直接继续，不再要求按 Enter；`S` 仍可跳过网络。
 - `ensure_vm` 失败页支持 R 重试 / N 重新选网 / Q 退出；虚拟磁盘大小按 `max(8, min(128, free-4))` 计算，避免超过物理剩余空间。
+
+## 4.3 启动偏好 preferences.json（2026-12-25）
+
+- 新文件 `paths.preferences_json` = `settings_dir/preferences.json`（共享 exFAT 时为 `Mac2Go/config/preferences.json`，跨重刷保留）。结构：`{"version":1,"auto_start":true,"net":{"kind":"wired|wifi|none","iface":"...","ssid":"..."},"mode":"vgpu|passthrough","resolution":"WxH","gpu_pci":"...","updated_at":...}`。
+- 只有文件存在且字段完整有意义才自动启动：`auto_start == true`、`net.kind` 合法、`mode` 合法、`resolution` 为 `WxH`、`net.kind == "wifi"` 时该 SSID 必须在 `wifi.json` 里已保存密码。**没有有效偏好 → 直接进入现有完整设置向导**（不再显示自动启动页）；完整向导在启动前写入 `preferences.json`。
+- 有效偏好 → 保持 2 秒信息页（无按键自动继续，按任意键进入完整向导）→ `_fast_boot`：
+  - 每次 `hwdetect.detect` 重算模式/分辨率；与偏好不同（换电脑）→ 自动适配并写回 `preferences.json`，不弹确认。
+  - 网络按偏好执行：`wifi` 只自动连偏好 SSID（已连接则直接用）；搜不到/连不上时有网线（carrier）就自动切有线并更新偏好，否则弹出 WiFi 选择（可跳过）；`wired` 有线不可用时尝试已保存且可见的 WiFi，否则询问；`none` 不自动联网。
+  - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
+  - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。

@@ -8,6 +8,15 @@ wifi.json 结构：
   ]
 }
 state.json 记录上次成功的选择（模式、分辨率、上次网络等）。
+preferences.json 记录启动偏好：
+{
+  "version": 1,
+  "auto_start": true,
+  "net": {"kind": "wifi", "iface": "wlan0", "ssid": "..."},
+  "mode": "vgpu",
+  "resolution": "1920x1080",
+  "gpu_pci": ""
+}
 """
 
 from __future__ import annotations
@@ -52,9 +61,10 @@ def _save_json(path: Path, data: Any, mode: int = 0o600) -> None:
 
 
 class Store:
-    def __init__(self, wifi_path: Path, state_path: Path) -> None:
+    def __init__(self, wifi_path: Path, state_path: Path, preferences_path: Path | None = None) -> None:
         self.wifi_path = wifi_path
         self.state_path = state_path
+        self.preferences_path = preferences_path or (state_path.parent / "preferences.json")
 
     # ---- wifi ----
     def wifi_map(self) -> dict[str, dict]:
@@ -100,3 +110,21 @@ class Store:
         data = self.state()
         data.update(kwargs)
         _save_json(self.state_path, data)
+
+    # ---- preferences ----
+    def preferences(self) -> dict | None:
+        """读取偏好文件；不存在或不是 JSON 对象时返回 None。"""
+        data = _load_json(self.preferences_path, None)
+        return data if isinstance(data, dict) else None
+
+    def save_preferences(self, data: dict) -> None:
+        out = dict(data)
+        out["version"] = 1
+        out["updated_at"] = int(time.time())
+        _save_json(self.preferences_path, out)
+
+    def clear_preferences(self) -> None:
+        try:
+            self.preferences_path.unlink()
+        except OSError:
+            pass

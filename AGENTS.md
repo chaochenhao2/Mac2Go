@@ -34,7 +34,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 - `src/launcher/mac2go/`：
   - `__main__.py` 子命令入口（`tui` / `vm-start` / `back` / `stop` / `status` / `logs` / `doctor`）
   - `paths.py` 持久目录与路径（`/var/lib/mac2go`，可用 `MAC2GO_DATA_DIR` 覆盖）
-  - `store.py` `wifi.json` / `state.json` 原子读写（0600）
+  - `store.py` `wifi.json` / `state.json` / `preferences.json` 原子读写（0600；共享 exFAT 忽略 chmod）
   - `tui.py` curses 组件（标题/菜单/输入框/确认页/倒计时）
   - `netwizard.py` 网卡分类、有线 DHCP、WiFi 扫描/连接/保存
   - `hwdetect.py` GPU / IOMMU / vfio 检测与模式判定、分辨率探测
@@ -114,6 +114,14 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 自动网络日志写 `/var/lib/mac2go/logs/net.log`
   - 精简 TUI（2026-12-20，用户反馈 Enter 太多）：默认走「快速流程」（`_fast_boot`）：启动只显示 2 秒欢迎/状态页（不按键自动继续；按任意键才进完整设置向导），硬件每 boot 自动检测（换电脑自动适配分辨率/模式并更新 state.json），网络自动（已连接/有线/已保存 WiFi 自动连；都不行才弹 WiFi 选择列表），之后直接 `ensure_vm` → 全屏启动；跳过欢迎/硬件/检测/准备启动页。首次使用同样无多余 Enter（仅选网络/输密码）。`netwizard` 连接成功即直接返回，不再要求按 Enter 继续；自动流程对已保存 WiFi 先扫描可见性，避免不在范围内白等超时；`ensure_vm` 失败页可按 N 重新选网
   - `_vm_disk_size_gb` 修正：不再强制 ≥24G 而超物理可用空间，改为 `max(8, min(128, free-4))`；29G U 盘实测 p3 可用仅约 16G，Tahoe 装完需 ≥40G
+- [x] 启动偏好 `preferences.json`（2026-12-25，用户要求）：
+  - `paths.preferences_json = settings_dir/preferences.json`（共享分区 `Mac2Go/config/preferences.json`）；`store.py` 新增 `preferences()` / `save_preferences()` / `clear_preferences()`
+  - 有效偏好判定 `_pref_valid`：文件存在、`auto_start == true`、`net.kind` 合法、`mode` 合法、`resolution` 为 `WxH`、`net.kind == "wifi"` 时 SSID 必须已保存密码；无效则直接走现有完整向导（在启动前写入偏好）；有效才显示 2 秒自动启动页并进 `_fast_boot`
+  - `_fast_boot`：换电脑时按 `hwdetect.detect` 自动适配 mode/resolution 并写回偏好；网络按偏好执行（偏好 wifi 只自动连该 SSID；不可用时若有网线自动切有线并更新偏好，否则弹 `wifi_picker` 可跳过；偏好 wired 失败时尝试已保存可见 WiFi 否则询问；none 不自动联网）
+  - 安装阶段（`vm_state.kind` 为 fresh/stale/installer/orphan）必须联网：不允许跳过，会停在「安装阶段必须联网」页；`installed/importable` 可离线；完整向导跳过网络后检测到安装阶段也会强制重新选网；`_ask_net` 负责询问有线/WiFi 及安装阶段强制联网
+  - `mac2go status` 显示当前启动偏好；`cmd_status` 的 Store 传入 preferences 路径
+  - 文档：`docs/architecture.md` 4.3、`README.md`
+- [ ] 真机（Ryzen 7 H 255 + Radeon 780M）验证偏好流程（首次完整向导写偏好、二次重启自动进、换电脑适配、WiFi 不可用切有线/询问、安装阶段强制联网）；离线校验 `_pref_valid` 与 store 已通过，尚未在真机/构建镜像内跑过完整向导回归
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）

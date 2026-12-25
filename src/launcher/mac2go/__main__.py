@@ -60,7 +60,7 @@ def cmd_stop() -> int:
 
 def cmd_status() -> int:
     paths = Paths()
-    store = Store(paths.wifi_json, paths.state_json)
+    store = Store(paths.wifi_json, paths.state_json, paths.preferences_json)
     print(f"Mac2Go {__version__}")
     print(f"持久目录: {paths.data_dir}  ({'持久 ✔' if paths.persistent else (paths.note or '临时')})")
     if shutil.which("ip"):
@@ -69,6 +69,17 @@ def cmd_status() -> int:
     st = store.state()
     if st:
         print("上次配置: " + ", ".join(f"{k}={v}" for k, v in st.items()))
+    pref = store.preferences()
+    if pref:
+        pnet = pref.get("net") if isinstance(pref.get("net"), dict) else {}
+        print("启动偏好: " + ", ".join([
+            f"auto_start={pref.get('auto_start')}",
+            f"net={pnet.get('kind')}({pnet.get('ssid', '')})",
+            f"mode={pref.get('mode')}",
+            f"resolution={pref.get('resolution')}",
+        ]))
+    else:
+        print(f"启动偏好: 无（{paths.preferences_json} 不存在，下次进完整向导）")
     rc, out = reimsctl.run_ctl(["show", VM_NAME], paths, timeout=30)
     print("虚拟机:\n" + (out if out else "（尚未创建）"))
     return 0

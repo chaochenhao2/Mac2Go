@@ -6,10 +6,11 @@
 - WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在启动盘里，换电脑也能带着走。
 - **移动硬盘布局**：10G 基础镜像 DD 写入 ≥32G 移动硬盘后，首次启动会自动在盘尾未分配空间创建 **exFAT 共享分区（卷标 LABEL=MAC2GOSHARE，exFAT 卷标最长 11 字符）** 并挂到 `/var/lib/mac2go/shared`：
   - macOS 虚拟磁盘、恢复镜像放在 `MAC2GO_SHARE/Mac2Go/` 里，和你的普通文件同分区
-  - **WiFi 配置与状态**（`wifi.json` / `state.json`）放在共享分区 `Mac2Go/config/`，重刷系统镜像也不会丢；写盘工具增量更新时也不会碰这个分区
+  - **WiFi 配置、状态与启动偏好**（`wifi.json` / `state.json` / `preferences.json`）放在共享分区 `Mac2Go/config/`，重刷系统镜像也不会丢；写盘工具增量更新时也不会碰这个分区
   - Windows / macOS 插上移动硬盘可直接读写该 exFAT 分区放文件
   - 小盘（如 10G 测试镜像）没有多余空间时自动退化到根 ext4，不影响启动
 - **增量写盘**：`python tools/flash_usb.py --disk 1` 只在 U 盘上写与镜像不同的块（保留共享分区、WiFi 配置与其它分区），不再每次整盘重写，保护 U 盘。
+- **启动偏好 `preferences.json`**：完整向导完成后写入（网络 / 模式 / 分辨率 / 自动启动开关）。下次开机检测到**有效偏好**才自动进入：换电脑自动适配分辨率与 GPU 模式并更新偏好；偏好 WiFi 搜不到/连不上时，有网线自动切有线，否则询问 WiFi 或跳过；**安装阶段必须联网**（不能跳过）。没有有效偏好时直接进入完整设置向导。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。
 - 全程不依赖 WSL。
