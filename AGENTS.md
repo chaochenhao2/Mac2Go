@@ -121,7 +121,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 安装阶段（`vm_state.kind` 为 fresh/stale/installer/orphan）必须联网：不允许跳过，会停在「安装阶段必须联网」页；`installed/importable` 可离线；完整向导跳过网络后检测到安装阶段也会强制重新选网；`_ask_net` 负责询问有线/WiFi 及安装阶段强制联网
   - `mac2go status` 显示当前启动偏好；`cmd_status` 的 Store 传入 preferences 路径
   - 文档：`docs/architecture.md` 4.3、`README.md`；`mac2go status` 显示偏好
-  - 2026-12-25 已 `python tools/build.py --fresh --size 10G` 构建成功（`MAC2GO_BUILD_OK`）；U 盘增量写盘需管理员 UAC 确认（`D:\_work\write_usb_elev3.cmd`），本次启动未获批准，尚未写入
+  - 2026-12-25 已 `python tools/build.py --fresh --size 10G` 构建成功（`MAC2GO_BUILD_OK`），并用增量写盘刷入 U 盘（`C:\WINDOWS\system32\sudo` 提权运行 `tools/flash_usb.py --disk 1`；写入 4460.0MB，保留 `MAC2GO_SHARE`，用时 393s，`DONE`）；Windows UAC 已关闭时不要用 `Start-Process -Verb RunAs`，直接用系统内置 `sudo`（内联模式，已验证可提权）
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）验证偏好流程（首次完整向导写偏好、二次重启自动进、换电脑适配、WiFi 不可用切有线/询问、安装阶段强制联网）；离线校验 `_pref_valid` 与 store 已通过，尚未在真机/构建镜像内跑过完整向导回归
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
