@@ -154,7 +154,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 升级：下载 `reims-vgpu-2026-12-25.481482c-linux-x86_64.tar.gz`（279,216,652 字节，SHA-256 `44bb1c147c3cedfdf80b844d16218f4205dbd94451c226adde69c4ddb377f807` 校验通过）替换 `D:\_work\reims-cache\reims-vgpu-linux-x86_64.tar.gz`，旧 12-17 包备份为 `reims-vgpu-2026-12-17.85d71eb-linux-x86_64.tar.gz`；未动 Windows 的 Reims-Go/WSMData
   - 新包 `reims-ctl 2026-12-25.481482c (481482ca)`；首次启动时新 reims-ctl 会自动把 `opencore-mac2go.img` 里旧的 Reims guest kext 替换为当前版本的 kext（保留自定义 config/补丁）
   - 已重新构建（`MAC2GO_BUILD_OK`，110s）并增量刷入 U 盘（写入 6463.0MB，保留 `MAC2GO_SHARE`，DONE）
-- [ ] 真机验证新 Reims（2026-12-25）是否解决 InstallAssistant 打开后 UI 冻结；若仍冻结，下一步测试降低分辨率（1920x1080）或用 vmware-svga 对照；读 `logs/qemu.log` 看 degradation counts 是否继续增长、`logs/screen-latest.png`、`logs/vm-net.log`
+- [x] 新 Reims 首次真机：仍卡且很卡 → 发现 guest kexts 没换成新版（2026-12-26）：
+  - `vm-start.log` 显示新 `reims-ctl` 已把旧 raw 镜像驱动合并到 `<vm_dir>/opencore.img` 并修改 vm.toml，但我们的 `ocimage.ensure_patched_opencore` 仍按旧逻辑把 vm.toml 重置回 `opencore-mac2go.img`（并从干净的 `opencore.qcow2` 重转，里面是旧 12-17 kexts），同时留下 `opencore.img` 导致下一次 `reims-ctl start` 报 `directory holds .../opencore.img, which is not the OpenCore image its settings name ...` 拒绝更新；结果 VM 实际运行「旧 12-17 guest kexts + 新 12-25 host」，表现 GPU 很卡/冻结
+  - 修复：`ocimage.ensure_patched_opencore` 改为读取 vm.toml 当前 `opencore`/`opencore_format`，若已是 raw（如 `opencore.img`）就地对当前文件应用/确认补丁，只有 qcow2 才转换为 raw `opencore-mac2go.img` 并改 vm.toml；marker 记录 `PATCH_VERSION:文件名`；`vmm.ensure_vm` 调用 `reims-ctl set` 前先 `_cleanup_oc_conflict` 删除未被 vm.toml 引用的残留 `opencore.img`/`opencore.new.*`，并把 set 超时加到 240s（首次合并 128MB 镜像耗时几十秒）
+  - 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（写入 6428.0MB，保留 `MAC2GO_SHARE`，DONE）；下一次启动应先 `reims-ctl set` 合并新 kexts 到 `opencore.img`（vm-start.log 应出现 `kept its OpenCore image, with reims-vgpu's macOS drivers ... replaced by this reims-ctl's`），再由 ocimage 给该 raw 文件打补丁后启动
+- [ ] 真机验证新版 guest kexts 生效后 InstallAssistant 是否还卡、GPU 是否不卡（若仍卡，再测 1920x1080 或 vmware-svga 对照；读 `vm-start.log`/`qemu.log`/`screen-latest.png`/`vm-net.log`）
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
