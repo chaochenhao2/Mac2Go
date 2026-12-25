@@ -219,6 +219,33 @@ def _vm_disk_size_gb(paths) -> int:
     return max(8, min(128, int(free_gb - 4)))
 
 
+def _cleanup_oc_conflict(paths) -> None:
+    """清理会阻塞 reims-ctl 合并 guest kexts 的残留临时镜像。
+
+    新版本 reims-ctl 合并驱动时会写 <vm_dir>/opencore.img；如果 vm.toml 仍指向别的镜像
+    而该文件已存在，reims-ctl 会拒绝更新（提示目录里有个不是当前设置名的 OpenCore 镜像）。
+    这里在调用 reims-ctl set 前删除未被引用的临时镜像。
+    """
+    vm_dir: Path = paths.vm_dir
+    toml = vm_dir / "vm.toml"
+    try:
+        text = toml.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    m = re.search(r'(?m)^\s*opencore\s*=\s*"([^"]+)"', text)
+    current = Path(m.group(1)).name if m else ""
+    for temp_name in ("opencore.img", "opencore.new.img", "opencore.new.qcow2"):
+        if temp_name == current:
+            continue
+        p = vm_dir / temp_name
+        if p.exists():
+            try:
+                p.unlink()
+                _log_line(paths, f"[ocimage] 清理残留 {temp_name}（当前 vm.toml 指向 {current or '未设置'}）")
+            except OSError:
+                pass
+
+
 def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]:
     """按启动分区现状准备虚拟机：已有系统直接启动；没有才下载 recovery 并创建。"""
     step = "3/3 虚拟机"
@@ -226,6 +253,7 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
     if not ctl:
         return False, "找不到 reims-ctl，请检查 reims-vgpu 是否已正确安装"
 
+    _cleanup_oc_conflict(paths)
     cpus, memory = sizing()
     graphics = "reims-vgpu" if mode == "vgpu" else "vmware-svga"
 
@@ -278,7 +306,7 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
 
     # installed / installer / 刚导入或刚创建：统一刷新本次启动设置（不触碰磁盘内容）
     args = ["set", pth.VM_NAME] + _vm_create_args(cpus, memory, resolution, graphics)
-    rc, out = reimsctl.run_ctl(args, paths, timeout=120)
+    rc, out = reimsctl.run_ctl(args, paths, timeout=240)
     if rc != 0:
         tail = out.splitlines()[-1] if out else "未知错误"
         return False, f"应用虚拟机设置失败：{tail}"

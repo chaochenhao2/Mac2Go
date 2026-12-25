@@ -425,33 +425,53 @@ def _log(paths, msg: str) -> None:
 
 
 def ensure_patched_opencore(paths) -> bool:
-    """启动前调用：把 VM 的 opencore.qcow2 转成打了补丁的 raw 镜像。
+    """启动前调用：确保 VM 当前的 OpenCore 镜像打了补丁。
 
-    返回 True 表示已就绪（已打过或刚打好）；False 表示没有可处理的 VM 镜像。
+    新版本 reims-ctl 会自动把旧 raw 镜像里的 guest kexts 合并到 ``<vm_dir>/opencore.img``
+    并把 vm.toml 指向它；这里必须跟随 vm.toml 当前指向的 raw 镜像就地打补丁，不能把它重置回
+    旧的 ``opencore-mac2go.img``（否则新驱动永远不生效，旧 guest kext 配新 host 会 GPU 卡顿/冻结）。
+    仅当当前镜像是 qcow2（首次或全新 VM）时，才转换为 raw ``opencore-mac2go.img`` 并改 vm.toml。
     """
     vm_dir: Path = paths.vm_dir
     vm_toml = vm_dir / "vm.toml"
     if not vm_toml.exists():
         return False
     marker = vm_dir / ".mac2go-oc-patched"
-    raw_path = vm_dir / "opencore-mac2go.img"
     try:
         text = vm_toml.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
 
-    marker_ver = ""
+    m_oc = re.search(r'(?m)^\s*opencore\s*=\s*"([^"]+)"', text)
+    m_fmt = re.search(r'(?m)^\s*opencore_format\s*=\s*"([^"]+)"', text)
+    cur_name = Path(m_oc.group(1)).name if m_oc else ""
+    cur_fmt = (m_fmt.group(1).strip().lower() if m_fmt else "qcow2")
+
+    marker_text = ""
     try:
         if marker.exists():
-            marker_ver = marker.read_text().strip()
+            marker_text = marker.read_text().strip()
     except OSError:
-        marker_ver = ""
+        marker_text = ""
 
-    # 已按当前版本打好补丁并指向 raw 镜像：直接跳过
-    if raw_path.exists() and "opencore-mac2go.img" in text and marker_ver == PATCH_VERSION:
-        return True
+    # 当前是 raw 镜像（可能是 reims-ctl 刚合并新 kexts 的 opencore.img）：就地确认补丁
+    if cur_name and cur_fmt == "raw":
+        cur_path = vm_dir / cur_name
+        if cur_path.exists():
+            want = f"{PATCH_VERSION}:{cur_name}"
+            if marker_text == want:
+                return True
+            try:
+                msg = patch_raw_image(cur_path, extra_boot_arg="debug=0x100")
+                _log(paths, f"[{cur_name}] {msg}")
+                marker.write_text(want + "\n", encoding="utf-8")
+                return True
+            except Exception as exc:
+                _log(paths, f"OpenCore 补丁失败（{cur_name}）: {exc!r}")
+                return False
 
-    # 版本变化或首次：必须从干净的 opencore.qcow2 重新转换，避免在旧的已改 config 上叠加
+    # 版本变化或首次/qcow2：从干净的 opencore.qcow2 转 raw 并改 vm.toml
+    raw_path = vm_dir / "opencore-mac2go.img"
     qcow = vm_dir / "opencore.qcow2"
     qemu_img = _find_qemu_img()
     if not qemu_img:
@@ -490,7 +510,7 @@ def ensure_patched_opencore(paths) -> bool:
         new_text = re.sub(r'(?m)^(\s*opencore_format\s*=\s*)"[^"]*"', r'\1"raw"', new_text)
         if new_text != text:
             vm_toml.write_text(new_text, encoding="utf-8")
-        marker.write_text(PATCH_VERSION + "\n", encoding="utf-8")
+        marker.write_text(f"{PATCH_VERSION}:opencore-mac2go.img\n", encoding="utf-8")
     except OSError as exc:
         _log(paths, f"更新 vm.toml 失败: {exc!r}")
         return False
