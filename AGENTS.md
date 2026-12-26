@@ -143,6 +143,11 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 另注：`vm-net.log` 里 QEMU 启动到 guest `cpu_ticks_5s` 有一轮为 0 是正常（未运行阶段的采样）；新镜像中 `ocimage` 命中补丁版本 4 缓存，不再重复转 raw
   - 2026-12-26 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（第一次写盘 err=21 中断，重跑续写 DONE：写入 4660.0MB，保留 `MAC2GO_SHARE`）；U 盘偏好/已抹盘 `disk.qcow2` 仍在
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）复测：偏好自动直进 QEMU；在线安装器在公共 DNS 下是否能过「正在载入安装信息」（上游 issue #286 评论显示在线安装需下载约 7GB，且可能因长下载丢连接失败，最终稳定方案仍是 `--offline` 完整安装器或更大空间）；若仍卡死读 `logs/vm-net.log`（看 tcp/udp peers 是否有 Apple 连接）、`logs/screen-latest.png`、`logs/net.log`；注意 29G U 盘 p3 仅约 16G 可用，Tahoe 真装需 ≥64G（建议 128G）盘
+- [ ] 2026-12-26 晚新镜像真机（DNS 修复后）：
+  - `net.log`: `DNS 探测 223.5.5.5: swscan.apple.com A=11 HTTPS(65)=3`，已写 resolv.conf 首选 223.5.5.5；NTP 成功 UTC 03:17:49（主机真实时间正确）
+  - `vm-net.log`：guest 确实连上 Apple（17.179.124.120:443、17.57.145.139:5223 APNs、23.11.38.161:80、`120.232.104.155:443`=swscan/mesu.apple.com、`120.241.224.167:443`、`183.240.239.20:80`=xp.apple.com 等），CPU 活跃（5s ticks 500~5855）；`screen-prev=恢复主菜单`，`screen-latest=安装器正在载入安装信息`，QEMU 日志 03:23:15Z 硬断电结束
+  - 关键观察：Apple 更新/CDN 连接从 03:22:57Z 才开始，03:23:15Z 就断电，安装器打开后仅 ~15–20 秒用户就断电了；在线安装器加载信息阶段主线程同步等待时转圈会停，可能只是还在下载/校验（上游称在线安装会下载 ~7GB）
+  - 待验证：让用户到「正在载入安装信息」后至少等 5–10 分钟；若仍不动，再给 `vm-netwatch` 加 `ss -tinp` 字节计数判断是真下载还是 TLS 卡住；`screen-watch.log` 记录每帧 md5 判断画面是否刷新
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
