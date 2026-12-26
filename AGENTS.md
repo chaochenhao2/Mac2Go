@@ -172,7 +172,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
     - 已从 Arch 会话把修复同步进仓库（Arch 里 AI 只改了 U 盘 live rootfs 的 `/usr/local/lib/mac2go/mac2go/vmm.py`；若重建镜像不同步会被覆盖）；同时把 `ocimage` 改为 raw 镜像每次启动都校验补丁（幂等无变化不重写 config），避免 reims-ctl 合并/重建后丢补丁
     - U 盘上当前 `opencore.img` 已被 Arch 会话注入 Lilu/ForgedInvariant（marker `5:opencore.img`，备份 `/var/lib/mac2go/cache/backups/opencore.img.pre-tsc-fix`）；随 1 vCPU 修复一并保留但不再需要（无害）
     - 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（第一次 err=21，重跑续写 DONE：写入 988MB，保留 `MAC2GO_SHARE`，用时 161s）；U 盘 p3 上 Arch 会话留下的 `opencore.img` 和日志保留
-  - 另：reboot 时提示先杀进程，是因为 QEMU 跑在 sway/foot cgroup 而非 systemd 用户 scope；`mac2go-live-user` 已加 liveuser linger + 启动 `user@1000.service`，让 reims-ctl 将 QEMU 放进用户 scope，关机/重启时能正常结束 VM
+  - 另：reboot 时提示先杀进程，是因为 QEMU 跑在 sway/foot cgroup 而非 systemd 用户 scope；`mac2go-live-user` 已加 liveuser linger + 启动 `user@1000.service`，让 reims-ctl 将 QEMU 放进用户 scope，关机/重启时能正常结束 VM；**启动 `user@1000.service` 必须 `systemctl --no-block`**（同步等待会卡在 `mac2go-live-user.service` Before=getty@tty1，启动停在 ext4 fsck `MAC2GO: clean` 画面，TUI 不运行、日志为空）
   - 存储仍是独立阻塞：当前 U 盘 p3 仅 19G/剩 ~16G、`disk.qcow2` 24G，真装 Tahoe 需要 ≥40–45G 可用；只验证流程不受影响，真装需换 ≥64G（建议 128G）盘
   - 经验：遇到「界面定格但 QEMU CPU 满/有网络连接」先不要猜下载或 UI；用 QMP 读 vCPU 寄存器 + 从 guest RAM memfd 找 panic 文本，比截图/转圈可靠；macOS 恢复环境无串口，只能这样取证
 - [x] 自动 TSC 多核修复（tscsync）+ 按 CPU 自动状态机（2026-12-26）：

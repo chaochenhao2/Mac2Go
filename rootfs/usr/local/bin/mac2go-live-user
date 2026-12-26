@@ -26,5 +26,6 @@ fi
 uid=$(id -u liveuser)
 install -d -m 0755 /var/lib/systemd/linger 2>/dev/null || true
 : > /var/lib/systemd/linger/liveuser 2>/dev/null || true
-systemctl start "user@${uid}.service" >/dev/null 2>&1 || true
+# 必须 --no-block：本单元位于 getty@tty1 之前，同步等待 user manager 启动会卡住启动流程
+systemctl --no-block start "user@${uid}.service" >/dev/null 2>&1 || true
 exit 0
