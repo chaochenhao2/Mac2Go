@@ -12,7 +12,7 @@
 - **增量写盘**：`python tools/flash_usb.py --disk 1` 只在 U 盘上写与镜像不同的块（保留共享分区、WiFi 配置与其它分区），不再每次整盘重写，保护 U 盘。
 - **启动偏好 `preferences.json`**：完整向导完成后写入（网络 / 模式 / 分辨率 / 自动启动开关）。下次开机检测到**有效偏好**就直接像 BIOS 一样自动进入（不再显示欢迎/向导页）：先扫描 WiFi 找到偏好 SSID 并自动连接，换电脑自动适配分辨率与 GPU 模式并更新偏好；偏好 WiFi 搜不到/连不上时，有网线自动切有线，否则询问 WiFi 或跳过；**安装阶段必须联网**（不能跳过）。没有有效偏好时才进入完整设置向导。
 - **卡死取证**：虚拟机运行时 `grim` 每 5 秒截取一次屏幕到 `/var/lib/mac2go/logs/screen-latest.png`（保留上一张 `screen-prev.png`）；同时每 5 秒采样 QEMU 的主机侧网络连接与 CPU 占用写入 `logs/vm-net.log`，panic/卡死重启后可以从 U 盘读取最后画面和联网状态。
-- **联网校时**：连上网络后自动 NTP 校时（失败用 HTTP `Date` 兜底）并检查主机 DNS，避免 RTC 偏移导致 macOS 安装器/证书异常。
+- **联网校时与 DNS**：连上网络后自动 NTP 校时（失败用 HTTP `Date` 兜底）；启动 VM 前探测支持 Apple HTTPS(TYPE65) 记录的公共 DNS（如 223.5.5.5/119.29.29.29）并放到 `/etc/resolv.conf` 第一位，避免 QEMU slirp 只用运营商 DNS 导致 macOS 在线安装器卡死在「正在载入安装信息」（上游 issue #286）。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。
 - 全程不依赖 WSL。

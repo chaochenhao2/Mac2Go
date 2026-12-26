@@ -1,8 +1,8 @@
 #!/usr/bin/python3
 """虚拟机运行期间采样主机侧 QEMU 网络连接 / CPU 占用，写到 logs/vm-net.log。
 
-用于判断卡死时 guest 是否在联网（例如 macOS 在线安装器拉取 Apple 安装信息），
-以及 guest 是否还在占用 CPU（是否真的死机）。
+每行用 O_SYNC 落盘（硬断电也尽量保留），用于判断卡死时 guest 是否在联网
+（例如 macOS 在线安装器拉取 Apple 安装信息），以及 guest 是否还在占用 CPU。
 """
 
 import os
@@ -16,8 +16,12 @@ LOG = Path("/var/lib/mac2go/logs/vm-net.log")
 def log(line: str) -> None:
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
-        with open(LOG, "a", encoding="utf-8", errors="replace") as f:
-            f.write(time.strftime("%F %T ") + line + "\n")
+        data = (time.strftime("%F %T ") + line + "\n").encode("utf-8", errors="replace")
+        fd = os.open(str(LOG), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_SYNC", 0), 0o644)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
     except OSError:
         pass
 
@@ -43,8 +47,8 @@ def cpu_ticks(pid: int) -> int:
         return 0
 
 
-def endpoints() -> list[str]:
-    out = run(["ss", "-tnp"])
+def endpoints(proto: str) -> list[str]:
+    out = run(["ss", f"-{proto}nHp"])
     res: set[str] = set()
     for line in out.splitlines():
         if "qemu-system" not in line:
@@ -66,7 +70,6 @@ def main() -> None:
     dns = run(["getent", "hosts", "osrecovery.apple.com"]).strip().replace("\n", "; ")
     log(f"getent osrecovery.apple.com: {dns or '(失败)'}")
     last_cpu: dict[int, int] = {}
-    last_eps: list[str] = []
     while True:
         try:
             os.kill(parent, 0)
@@ -78,10 +81,10 @@ def main() -> None:
             t = cpu_ticks(p)
             ticks[p] = t - last_cpu.get(p, t)
             last_cpu[p] = t
-        eps = endpoints()
-        if eps != last_eps or sum(ticks.values()) == 0:
-            log(f"qemu_pids={pids} cpu_ticks_5s={sum(ticks.values())} peers={eps if eps else 'none'}")
-            last_eps = eps
+        tcp = endpoints("t")
+        udp = endpoints("u")
+        log(f"qemu_pids={pids} cpu_ticks_5s={sum(ticks.values())} "
+            f"tcp={tcp if tcp else 'none'} udp={udp if udp else 'none'}")
         time.sleep(5)
     log("=== netwatch 结束 ===")
 

@@ -191,6 +191,15 @@ python tools/run_test_vm.py --seconds 80
   - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
   - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。
 
+## 4.6 slirp DNS 与在线安装器卡死修复（2026-12-26）
+
+- 真机新镜像：NTP 已把主机时钟校准（`tui.log` 记录 UTC 02:24:11，与真实 UTC 一致；macOS 恢复环境顶栏按 UTC 显示、比北京时间慢 8 小时只是时区显示）；偏好自动进 QEMU；但 InstallAssistant 卡在「正在载入安装信息…」，转圈停止、鼠标可动、无 panic；QEMU 仅运行约 4 分钟。
+- 根因（与 steelbrain/reims-vgpu issue #286 一致）：QEMU 用户态网络 libslirp 只把 guest DNS 查询转发到主机 `/etc/resolv.conf` 第一个 IPv4 nameserver，不重试不回退；运营商 DNS `211.136.192.6` 对 Apple 的 HTTPS(TYPE65) 记录返回空应答（实测 `swscan.apple.com A=6 HTTPS=0`），`223.5.5.5`（A=6 HTTPS=3）/`119.29.29.29`（A=6 HTTPS=5）正常。在线恢复安装器（~1GB 在线恢复镜像）安装时要联网向 Apple 拉取安装信息/资产，DNS 异常导致卡死。
+- 修复：
+  - `rootfs/etc/NetworkManager/conf.d/99-mac2go-dns.conf`：`[main] dns=none`，不让 NM 覆盖 `/etc/resolv.conf`；
+  - `netwizard.ensure_host_dns()`：对 `swscan.apple.com` 探测候选 DNS（223.5.5.5、119.29.29.29、1.1.1.1、原 nameserver）的 A 与 HTTPS(TYPE65)，选同时有应答的写在 resolv.conf 第一位，日志写入 `net.log`（`DNS 探测 ...` / `已写入 /etc/resolv.conf`）；wizard 联网后、ensure_vm 前调用；
+  - `mac2go-vm-netwatch` 改为 O_SYNC 逐行写（含 TCP/UDP peers 与每 5 秒 CPU ticks）；`mac2go-screen-watch` 写日志/移动截图后 `sync`，避免硬断电 ext4 未回放丢诊断。
+
 ## 4.5 校时 / DNS / QEMU 网络采样（2026-12-26）
 
 - 真机发现主机时钟比真实时间快约 8 小时（RTC 本地时间被当 UTC，NTP 未校时），QEMU 默认把主机 UTC 传给 macOS；在线恢复安装器（~1GB 在线恢复镜像）安装时需要 guest 联网拉取 Apple 安装信息，卡在「正在载入安装信息…」可能与此有关。
