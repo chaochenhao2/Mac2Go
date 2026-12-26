@@ -15,14 +15,16 @@
 - **Reims vGPU 版本**：使用 2026-12-25 nightly（`481482c`），包含上游修复「其它 App 占满 Metal 编译线程导致 WindowServer/扫描输出卡死」（12 月 17 日版本早于该修复）。
 - **TSC 自动修复多核（tscsync，无询问）**：部分 AMD 平台（如 Ryzen 7 H 255）CPU 间 TSC 有约 0.85 秒偏移，Linux 会禁用 TSC 时钟源，KVM 让多 vCPU guest TSC 漂移，导致 macOS 触发 XNU `fq_codel_dq` panic（画面定格、8 vCPU 自旋）。启动器会自动检测 CPU（含微码）与 TSC：
   - 有问题时**自动**本次用 1 vCPU 并把 tscsync 设为 `mode=sync`，下次开机 Linux 启动前对齐各核 TSC，成功后自动恢复多核；
-  - 同步失败时第一次自动多给一次重试（清 hang guard 再试），**连续两次失败**才按该 CPU 永久 1 核并禁用 tscsync；
+  - 同步失败时第一次自动多给一次重试（清 hang guard 再试），**连续两次失败**才按该 CPU 永久 1 核并禁用 tscsync；早期版本误记的永久单核（缺少诊断报告版本）升级后会自动重试一次 sync；
   - 每个 CPU（含微码）的状态记在共享分区 `preferences.json` 的 `tsc.by_cpu`，旧 CPU 记录保留并存；BIOS/微码更新后 key 变化会自动重新尝试 sync；TSC 正常的 CPU 不处理、不询问，直接多核；
-  - QEMU 运行期后台轻量采样，启发式只写日志，只有确认 guest RAM 出现 XNU panic 文本才自动切 1 核重启并记录；诊断可用 `tscsync-status`。
+  - 内核命令行带 `tsc=nowatchdog`（启动时的 TSC warp 检查仍然生效；同步失败仍会回退 HPET；避免同步成功后又被 clocksource watchdog 事后禁用 TSC）；
+  - 诊断：`tscsync-report.service` 会先挂载 efivarfs 读取 `TscSyncResult`，读不到时读驱动写到 ESP 的 `EFI/tscsync/last-report.txt`，并记录 `available_clocksource`、ESP 状态文件、uptime/mtime 与内核 TSC 日志到共享分区 `Mac2Go/logs/tscsync-result.txt`；也可手动运行 `tscsync-status`；
+  - QEMU 运行期后台轻量采样，启发式只写日志，只有确认 guest RAM 出现 XNU panic 文本才自动切 1 核重启并记录。
 - **保护根文件系统 / 跟随 macOS 关机重启 /  watchdog**：
-  - 启动 macOS 前把 Linux 根 ext4 重新挂为只读（运行期日志改放 p3 `Mac2Go/logs`，journald 改 volatile，/tmp 等用 tmpfs），强断电后根分区保持 clean，不再每次 fsck 修复；
-  - 后台监听 QEMU QMP：在 macOS 里选「关机」→ 等 QEMU 停止后 Linux 真正关机；选「重新启动」→ 等 QEMU 断电后 Linux 真正重启；
+  - 启动 macOS 前尝试把 Linux 根 ext4 重新挂为只读（运行期日志改放 p3 `Mac2Go/logs`、`home` 改挂 p3/tmpfs，journald 改 volatile，/tmp 等用 tmpfs）；真机目前 remount 仍报 `EBUSY mount point is busy`（根分区实际还是 rw），日志会记录根设备上的精确可写 fd / 共享可写 mmap 占用者、相关挂载表与 `fuser -vm /` 输出，用于继续定位后修复；
+  - 后台监听 QEMU QMP：在 macOS 里选「关机」→ 等 QEMU 停止后 Linux 真正关机；选「重新启动」→ 等 QEMU 断电后 Linux 真正重启（真机已验证生效）；
   - 系统关机/重启前向 `/dev/watchdog*` 写 magic close，避免 `watchdog0: watchdog did not stop!` 警告。
-- **启动衔接优化**：TUI 启动后会一直显示“正在启动 macOS…等待 QEMU 窗口出现”，不再提前退出留黑屏；同时去掉启动阶段全局 `sync`、缓存已校验的 OpenCore 补丁并跳过重复解析，缩短到 QEMU 窗口出现的时间。
+- **启动衔接优化**：TUI 启动后会一直显示“正在启动 macOS…等待 QEMU 窗口出现”，直到 sway 窗口树里检测到 QEMU 窗口才退出终端（等待上限 90 秒，每 15 秒记录当前 sway 窗口列表）；同时去掉启动阶段全局 `sync`、缓存已校验的 OpenCore 补丁并跳过重复解析、TUI 关闭前先完成启动准备，缩短到 QEMU 窗口出现的时间。
 - **联网校时与 DNS**：连上网络后自动 NTP 校时（失败用 HTTP `Date` 兜底）；启动 VM 前探测支持 Apple HTTPS(TYPE65) 记录的公共 DNS（如 223.5.5.5/119.29.29.29）并放到 `/etc/resolv.conf` 第一位，避免 QEMU slirp 只用运营商 DNS 导致 macOS 在线安装器卡死在「正在载入安装信息」（上游 issue #286）。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。

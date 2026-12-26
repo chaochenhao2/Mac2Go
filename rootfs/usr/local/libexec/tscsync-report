@@ -17,14 +17,40 @@ elif "$EDITENV" "$GRUBENV" list 2>/dev/null | grep -q '^tscsync_pending=[1-9]'; 
 	"$EDITENV" "$GRUBENV" set tscsync_pending=0
 fi
 
+# 精简镜像里 efivarfs 可能还没挂载：先尝试挂上再读 TscSyncResult
+EFI_MNT=no
+if [ -d /sys/firmware/efi/efivars ]; then
+	if mountpoint -q /sys/firmware/efi/efivars 2>/dev/null; then
+		EFI_MNT=yes
+	elif mount -t efivarfs efivarfs /sys/firmware/efi/efivars 2>/dev/null; then
+		EFI_MNT=yes
+	fi
+fi
+
 {
 	if [ -r "$VAR" ]; then
 		# efivarfs prefixes 4 bytes of attributes; the text is UTF-16LE.
 		python3 -c 'import sys; d = open(sys.argv[1], "rb").read()[4:]; print(d.decode("utf-16-le").rstrip("\x00").rstrip())' "$VAR"
+	elif [ -r "$STATE_DIR/last-report.txt" ]; then
+		# 驱动写出的 ESP 报告文件（可能是上一次开机的，结合 uptime 与 mtime 判断）
+		echo "(efivar TscSyncResult 不可读；使用驱动写入的 $STATE_DIR/last-report.txt)"
+		cat "$STATE_DIR/last-report.txt"
 	else
 		echo "tscsync.efi did not run on this boot"
 	fi
-	echo "clocksource: $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
+	echo "clocksource: $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null)"
+	echo "available: $(cat /sys/devices/system/clocksource/clocksource0/available_clocksource 2>/dev/null)"
+	echo "efivarfs mounted: $EFI_MNT"
+	echo "efivars TscSync*: $(ls /sys/firmware/efi/efivars 2>/dev/null | grep -i tscsync | tr '\n' ' ')"
+	echo "uptime: $(cut -d' ' -f1 /proc/uptime 2>/dev/null)s"
+	if [ -r "$STATE_DIR/last-report.txt" ]; then
+		echo "last-report.txt mtime: $(stat -c '%y' "$STATE_DIR/last-report.txt" 2>/dev/null)"
+	fi
+	echo "tscsync files on ESP:"
+	ls -l "$STATE_DIR" 2>/dev/null | sed 's/^/  /' || true
+	echo "kernel cmdline: $(cat /proc/cmdline 2>/dev/null)"
+	echo "kernel TSC log:"
+	dmesg 2>/dev/null | grep -iE 'tsc|clocksource' | tail -n 30 | sed 's/^/  /'
 } >"$OUT"
 chmod 0644 "$OUT"
 # 同步一份到持久日志目录（p3 Mac2Go/logs），便于跨重启诊断 tscsync 是否执行/生效

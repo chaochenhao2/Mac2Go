@@ -991,6 +991,13 @@ done:
 	Print(u"\n");
 }
 
+/* Mac2Go: when running as a systemd-boot driver also save the report as a file on
+ * the ESP, so Linux can read it even if efivarfs is unavailable / the variable
+ * does not survive. */
+static EFI_LOADED_IMAGE *report_li;
+static CHAR16 p_report[] = u"\\EFI\\tscsync\\last-report.txt";
+static void report_write_esp(void);
+
 static void save_report(void)
 {
 	EFI_STATUS st = uefi_call_wrapper(RT->SetVariable, 5, u"TscSyncResult", &result_guid,
@@ -999,6 +1006,8 @@ static void save_report(void)
 
 	if (EFI_ERROR(st))
 		Print(u"tscsync: could not store result variable: %r\n", st);
+	if (report_li)
+		report_write_esp();
 }
 
 /*
@@ -1078,6 +1087,42 @@ static void file_delete(EFI_FILE_HANDLE root, CHAR16 *path)
 
 	if (file_open(root, path, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE, &f))
 		uefi_call_wrapper(f->Delete, 1, f);	/* also closes it */
+}
+
+/* Mac2Go: write the human-readable report to \EFI\tscsync\last-report.txt. */
+static void report_write_esp(void)
+{
+	EFI_FILE_HANDLE root, f;
+	CHAR8 buf[16384];
+	UINTN n = 0, off = 0;
+
+	if (!report_li)
+		return;
+	root = LibOpenRoot(report_li->DeviceHandle);
+	if (!root)
+		return;
+	for (UINTN i = 0; i < report_len && n + 2 < sizeof(buf); i++) {
+		CHAR16 c = report[i];
+
+		if (c == u'\r')
+			continue;
+		buf[n++] = (c < 0x80) ? (CHAR8)c : '?';
+	}
+	buf[n++] = '\n';
+	file_delete(root, p_report);
+	if (file_open(root, p_report, EFI_FILE_MODE_READ | EFI_FILE_MODE_WRITE |
+		      EFI_FILE_MODE_CREATE, &f)) {
+		while (off < n) {
+			UINTN chunk = n - off;
+
+			if (EFI_ERROR(uefi_call_wrapper(f->Write, 3, f, &chunk, buf + off)) || chunk == 0)
+				break;
+			off += chunk;
+		}
+		uefi_call_wrapper(f->Flush, 1, f);
+		uefi_call_wrapper(f->Close, 1, f);
+	}
+	uefi_call_wrapper(root->Close, 1, root);
 }
 
 /* Read \EFI\tscsync\options into opts before hang-guard decisions. */
@@ -1259,6 +1304,8 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *systab)
 	 */
 	BOOLEAN driver = li->ImageCodeType == EfiBootServicesCode;
 	EFI_STATUS done_status = EFI_SUCCESS;
+
+	report_li = driver ? li : NULL;
 
 	if (already_ran_this_boot()) {
 		/* Keep the first run's result and hang guard; return quietly. */

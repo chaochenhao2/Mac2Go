@@ -438,42 +438,55 @@ def _pref_net_flow(ui: tui.UI, store: Store, pref: dict, require_net: bool) -> n
     return netwizard.NetResult("none")
 
 
-def _qemu_window_visible() -> bool:
-    """sway 窗口树里是否已经出现 QEMU 窗口（除启动向导终端外的窗口）。"""
+def _sway_con_windows() -> list[tuple[str, str]]:
+    """返回 sway 窗口树里所有普通窗口的 (app_id, name)。"""
     if not (os.environ.get("SWAYSOCK") and shutil.which("swaymsg")):
-        return False
+        return []
     rc, out = run_cmd(["swaymsg", "-t", "get_tree", "-r"], timeout=3)
     if rc != 0 or not out:
-        return False
+        return []
     try:
         tree = json.loads(out)
     except ValueError:
-        return False
+        return []
+    wins: list[tuple[str, str]] = []
 
-    def walk(n) -> bool:
+    def walk(n) -> None:
         if not isinstance(n, dict):
-            return False
+            return
         if n.get("type") == "con":
-            aid = str(n.get("app_id") or "").lower()
-            name = str(n.get("name") or "").lower()
-            if "qemu" in aid or "reims" in aid or "qemu" in name or "reims" in name:
-                return True
-            if aid and aid not in ("mac2go-tui", "foot"):
-                return True
+            aid = str(n.get("app_id") or "").strip()
+            name = str(n.get("name") or "").strip()
+            if aid or name:
+                wins.append((aid, name))
         for key in ("nodes", "floating_nodes"):
             for c in n.get(key) or []:
-                if walk(c):
-                    return True
-        return False
+                walk(c)
 
-    return walk(tree)
+    walk(tree)
+    return wins
 
 
-def _wait_qemu_window(ui: tui.UI, paths: Paths, timeout: float = 30.0) -> None:
+def _qemu_window_visible() -> bool:
+    """sway 窗口树里是否已经出现 QEMU 窗口（除启动向导终端外的窗口）。"""
+    for aid, name in _sway_con_windows():
+        al, nl = aid.lower(), name.lower()
+        if al in ("foot", "mac2go-tui"):
+            continue
+        if "qemu" in al or "reims" in al or "qemu" in nl or "reims" in nl or "macos" in nl:
+            return True
+        # 非启动向导终端的任何普通窗口都视为 QEMU 窗口（reims-vgpu 窗口的 app_id/标题不固定）
+        if aid or name:
+            return True
+    return False
+
+
+def _wait_qemu_window(ui: tui.UI, paths: Paths, timeout: float = 90.0) -> None:
     """保持 TUI 的“正在启动”画面，直到 QEMU 窗口出现再关闭终端，避免长黑屏空档。"""
     spins = "◐◓◑◒"
     t0 = time.monotonic()
     i = 0
+    last_report = 0.0
     while time.monotonic() - t0 < timeout:
         if _qemu_window_visible():
             _tui_log(paths, f"检测到 QEMU 窗口（等待 {time.monotonic() - t0:.1f}s），关闭启动向导终端")
@@ -481,11 +494,15 @@ def _wait_qemu_window(ui: tui.UI, paths: Paths, timeout: float = 30.0) -> None:
         i += 1
         try:
             ui.busy("启动 macOS", "启动 macOS",
-                    f"正在启动 macOS 虚拟机，等待 QEMU 窗口出现 {spins[i % len(spins)]}…")
+                    f"正在启动 macOS 虚拟机（Reims vGPU 准备约 20–40 秒）{spins[i % len(spins)]}…")
         except curses.error:
             pass
+        elapsed = time.monotonic() - t0
+        if elapsed - last_report >= 15:
+            last_report = elapsed
+            _tui_log(paths, f"等待 QEMU 窗口 {elapsed:.0f}s：当前 sway 窗口={_sway_con_windows()}")
         time.sleep(0.3)
-    _tui_log(paths, f"等待 QEMU 窗口超时（{timeout:.0f}s），关闭启动向导终端")
+    _tui_log(paths, f"等待 QEMU 窗口超时（{timeout:.0f}s），关闭启动向导终端；sway 窗口={_sway_con_windows()}")
 
 
 def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,

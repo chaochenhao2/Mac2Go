@@ -421,12 +421,16 @@ def _close_sway() -> None:
 
 
 def _root_writable_holders() -> list[str]:
-    """列出当前仍以可写方式打开根 ext4 上文件的进程/路径，便于诊断 remount ro EBUSY。"""
-    skip = (
-        "/boot", "/run", "/tmp", "/dev", "/proc", "/sys",
-        "/var/lib/mac2go/logs", "/var/lib/mac2go/home", "/var/lib/mac2go/shared",
-    )
+    """精确列出占用根文件系统的可写句柄（open fd / 可写共享 mmap）。
+
+    memfd / tmpfs / p3 bind 等其它文件系统通过 st_dev 排除，避免上次那样
+    名单被 pipewire 的 memfd 占满、看不到真正持有者。
+    """
     out: list[str] = []
+    try:
+        root_dev = os.stat("/").st_dev
+    except OSError:
+        return out
     try:
         pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
     except OSError:
@@ -440,13 +444,14 @@ def _root_writable_holders() -> list[str]:
         try:
             fds = list((pd / "fd").iterdir())
         except OSError:
-            continue
+            fds = []
         for fd in fds:
             try:
+                st = os.stat(fd)
                 target = os.readlink(fd)
             except OSError:
                 continue
-            if not target.startswith("/") or target.startswith(skip):
+            if st.st_dev != root_dev:
                 continue
             try:
                 info = (pd / "fdinfo" / fd.name).read_text(encoding="utf-8", errors="replace")
@@ -458,10 +463,53 @@ def _root_writable_holders() -> list[str]:
             except (OSError, ValueError):
                 continue
             if flags & 3:  # O_WRONLY=1 / O_RDWR=2
-                out.append(f"{pid}({comm}):{target}")
-                if len(out) >= 20:
-                    return out
+                out.append(f"fd {pid}({comm}):{target}")
+        try:
+            maps = (pd / "maps").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            maps = []
+        for line in maps:
+            parts = line.split(None, 5)
+            if len(parts) < 6:
+                continue
+            perms, dev_s = parts[1], parts[3]
+            if "w" not in perms or "s" not in perms:
+                continue
+            try:
+                major, minor = (int(x, 16) for x in dev_s.split(":", 1))
+                makedev = getattr(os, "makedev", lambda ma, mi: (ma << 8) | mi)
+                if makedev(major, minor) != root_dev:
+                    continue
+            except (ValueError, OSError):
+                continue
+            out.append(f"mmap {pid}({comm}):{parts[5].strip()}")
+        if len(out) >= 40:
+            return out
     return out
+
+
+def _mount_summary() -> str:
+    """记录根/持久目录的实际挂载来源，确认 logs/home 确实不在根 ext4 上。"""
+    try:
+        lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    want = ("/", "/boot")
+    res: list[str] = []
+    for ln in lines:
+        parts = ln.split()
+        if len(parts) < 10 or "-" not in parts:
+            continue
+        mp = parts[4]
+        if mp not in want and not mp.startswith("/var/lib/mac2go"):
+            continue
+        try:
+            i = parts.index("-")
+            fstype, source = parts[i + 1], parts[i + 2]
+        except (ValueError, IndexError):
+            fstype, source = "?", "?"
+        res.append(f"{mp}<-{source}({fstype})")
+    return " ".join(res)
 
 
 def _remount_root(paths, readonly: bool) -> bool:
@@ -469,11 +517,15 @@ def _remount_root(paths, readonly: bool) -> bool:
     target = "ro" if readonly else "rw"
     if readonly:
         holders = _root_writable_holders()
-        _log_line(paths, f"[rootfs] 根分区可写打开者: {holders if holders else '无'}")
+        _log_line(paths, f"[rootfs] 根分区可写占用者: {holders if holders else '无'}")
+        _log_line(paths, f"[rootfs] 相关挂载: {_mount_summary()}")
     # 只同步根文件系统所在 fs，避免全盘 sync 长时间 flush p3/qcow2 卡住启动
     run_cmd(priv() + ["sync", "-f", "/"], timeout=30)
     rc, out = run_cmd(priv() + ["mount", "-o", f"remount,{target}", "/"], timeout=20)
     _log_line(paths, f"[rootfs] remount root {target} rc={rc} {(out or '').strip()[:160]}")
+    if rc != 0 and readonly:
+        _rc, fout = run_cmd(priv() + ["fuser", "-vm", "/"], timeout=20)
+        _log_line(paths, f"[rootfs] fuser -vm /: {(fout or '').strip()[:1500]}")
     return rc == 0
 
 

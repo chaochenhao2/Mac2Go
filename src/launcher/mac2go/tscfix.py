@@ -37,6 +37,10 @@ STAGE_PENDING = "pending_sync"
 STAGE_OK = "sync_ok"
 STAGE_SINGLE = "single_permanent"
 
+# 状态机/诊断规则版本：旧版本记录为 single_permanent 但缺少新版完整报告时，
+# 升级后允许重新尝试一次 sync（避免早期把“诊断缺失”误判成同步失败）。
+RETRY_REV = 2
+
 TSC_LOG = "tui.log"
 
 
@@ -147,6 +151,7 @@ def record_stage(store: Store, cpu: dict, stage: str, problem: bool,
         "stage": stage,
         "fail_count": int(fail_count),
         "attempts": int(attempts),
+        "retry_rev": RETRY_REV,
         "updated_at": int(time.time()),
     }
     by_cpu[cpu["key"]] = ent
@@ -246,9 +251,19 @@ def prepare_boot(store: Store, paths) -> dict:
 
     if problem:
         if stage == STAGE_SINGLE:
-            apply_ok, apply_msg = apply_driver_choice("single")
-            record_stage(store, cpu, STAGE_SINGLE, True, fail_count, attempts)
-            action = "keep_single_permanent"
+            if int(entry.get("retry_rev", 0) or 0) < RETRY_REV:
+                # 旧版永久单核记录：当时缺少驱动报告，可能并非真实同步失败；
+                # 升级后自动再给一次 sync 机会（仍然连续失败两次才会再次永久单核）。
+                fail_count = 0
+                attempts += 1
+                stage = STAGE_PENDING
+                apply_ok, apply_msg = apply_driver_choice("sync", force_retry=True)
+                record_stage(store, cpu, STAGE_PENDING, True, fail_count, attempts)
+                action = "retry_upgraded"
+            else:
+                apply_ok, apply_msg = apply_driver_choice("single")
+                record_stage(store, cpu, STAGE_SINGLE, True, fail_count, attempts)
+                action = "keep_single_permanent"
         elif stage == STAGE_PENDING:
             # 上次已写 sync 但本次仍 HPET：算一次失败；第一次失败给一次重试机会
             fail_count += 1
