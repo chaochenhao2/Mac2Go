@@ -141,6 +141,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 修复：`rootfs/etc/NetworkManager/conf.d/99-mac2go-dns.conf` 设 `dns=none`（不让 NM 覆盖 resolv.conf）；`netwizard.ensure_host_dns()` 改为按序探测 `223.5.5.5 / 119.29.29.29 / 1.1.1.1 / 原 nameserver` 对 `swscan.apple.com` 的 A 与 HTTPS(65) 查询，选能同时返回记录的公共 DNS 写在 `/etc/resolv.conf` 第一位；wizard 在联网后、启动 VM 前调用（日志见 `net.log` 的 `DNS 探测 ...`）
   - 断电日志丢失修复：上一轮硬断电导致 ext4 未回放日志，`vm-net.log` 只读到头两行、截图文件异常；`mac2go-vm-netwatch` 改为 O_SYNC 写并同时记录 TCP/UDP peers 与每 5 秒 CPU ticks；`mac2go-screen-watch` 每次写日志/移动截图后执行 `sync`
   - 另注：`vm-net.log` 里 QEMU 启动到 guest `cpu_ticks_5s` 有一轮为 0 是正常（未运行阶段的采样）；新镜像中 `ocimage` 命中补丁版本 4 缓存，不再重复转 raw
+  - 2026-12-26 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（第一次写盘 err=21 中断，重跑续写 DONE：写入 4660.0MB，保留 `MAC2GO_SHARE`）；U 盘偏好/已抹盘 `disk.qcow2` 仍在
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）复测：偏好自动直进 QEMU；在线安装器在公共 DNS 下是否能过「正在载入安装信息」（上游 issue #286 评论显示在线安装需下载约 7GB，且可能因长下载丢连接失败，最终稳定方案仍是 `--offline` 完整安装器或更大空间）；若仍卡死读 `logs/vm-net.log`（看 tcp/udp peers 是否有 Apple 连接）、`logs/screen-latest.png`、`logs/net.log`；注意 29G U 盘 p3 仅约 16G 可用，Tahoe 真装需 ≥64G（建议 128G）盘
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
