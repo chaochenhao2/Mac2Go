@@ -160,9 +160,20 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 已重新构建（`MAC2GO_BUILD_OK`）并增量刷入 U 盘（写入 6428.0MB，保留 `MAC2GO_SHARE`，DONE）；下一次启动应先 `reims-ctl set` 合并新 kexts 到 `opencore.img`（vm-start.log 应出现 `kept its OpenCore image, with reims-vgpu's macOS drivers ... replaced by this reims-ctl's`），再由 ocimage 给该 raw 文件打补丁后启动
 - [x] 真机验证新版 guest kexts 生效（2026-12-26）：
   - `vm-start.log` 显示 ocimage 清理了残留 `opencore.img`，随后 `[opencore.img] OC 补丁完成 ... config.plist 23425 -> 23429`；QEMU 用 `opencore.img` 启动；用户反馈「GPU 回来了」（不卡了），但打开安装器仍停在「正在载入安装信息…」
-  - 时间线关键（`vm-net.log`）：12:21:29 guest GPU 驱动就绪；12:22:37–12:23:49 恢复菜单空闲（CPU 低、仅 APNs 连接）；12:23:55 出现 Apple 更新/CDN 连接（120.241.227.70:443、183.240.137.71:443、183.240.137.96:80、183.240.186.1:443、183.240.237.14:80）且 CPU 升到 4817→7986→…→10940 ticks/5s（8 vCPU 跑满）；但 12:24:08 用户已发起重启（`window lost keyboard` / grim `no wl_output` 12:24:12），安装器实际只跑了约 13 秒；之前几轮同样在打开安装器后 15–20 秒就断电/重启
-  - 推断：在线恢复安装器「正在载入安装信息」阶段需要联网下载/校验 Apple 资产（上游 #286 提到在线安装约 7GB），CPU 8 核 + Apple CDN 连接说明在干活，可能是慢/需等待，尚未真正等到完成或超时；需要在同一画面等待至少 5–10 分钟再看
-  - 待办：给 `vm-netwatch` 加 `ss -tinp` 字节计数；修复重启警告（QEMU 在 sway/foot cgroup，不在 systemd 用户 scope；考虑启用 liveuser linger 或 shutdown 服务）；若等待后仍无进展，对照 1920x1080 / vmware-svga，或换大盘用 `--offline` 安装器
+  - 当时曾误判为在线下载/校验慢；**后续通过 Arch Linux 里的 AI 会话（导出 `opencode.txt`）从 guest 内存中取出 panic 才确认真正根因**（见下一条）
+- [x] 真正根因与永久修复：宿主机 TSC 不稳定导致 XNU `fq_codel` panic（2026-12-26，来自 U 盘 Arch 会话经验）：
+  - 现象：8 vCPU 下点「重新安装 macOS」/InstallAssistant 打开后，画面立刻定格（转圈停、点击无反应、鼠标可能是 QEMU 宿主光标），8 个 vCPU 线程 100% 自旋、`disk.qcow2` 无变化、AppleVirtIO 网络连接在跑；`NSSoftLinking Quartz framework` 日志是正常噪音，不是原因
+  - 证据：通过 QMP `info registers -a` 看到 7 个 vCPU 停在 XNU `mp_kdp_wait()`（panic 等待），从 QEMU 进程 guest RAM memfd（如 `/proc/<pid>/fd/13`，16GiB）里扫出 panic 文本：
+    `panic(cpu 3 caller ...): assertion failed: now >= *pkt_enq_time, file: .../bsd/net/classq/classq_fq_codel.c, line 1127 @uipc_socket.c:8260`，栈：`fq_codel_dq → fq_if_flow_feedback → ifclassq_dequeue → IONetworkInterface::dequeueOutputPackets → AppleVirtIONetwork::outputStart`，在 InstallAssistant 启动触发 `ifnet_attach` 网络输出时触发
+  - 宿主机原因：AMD Ryzen 7 H 255（Hawk Point/8840HS 同类）固件/内核 bug，CPU0 的 TSC 比 CPU1–15 落后约 3.228e9 周期（~851ms）；Arch 启动日志 `Measured 3228296498 cycles TSC warp between CPUs, turning off TSC clock`，host clocksource 变成 `hpet`（`/sys/devices/system/clocksource/clocksource0/available_clocksource` 无 `tsc`），KVM 日志 `kvm: SMP vm created on host with unstable TSC; guest TSC will not be reliable`，进入全局 unreliable-TSC 补偿路径；即使把 QEMU 绑到 CPU1–15 也无效（`tsc_unstable` 是全局标志）
+  - 失败尝试：注入 `Lilu.kext` v1.7.2 + `ForgedInvariant.kext` v1.5.0（源放 `/usr/share/mac2go/kexts`，ocimage 写入 `EFI/OC/Kexts` 和 `Kernel.Add`，patch 版本 5），日志确认 kext 加载（`ForgedInvariant TSCSyncer` banner，uptime 1.303s），但 8 vCPU 下仍在 InstallAssistant 启动时 panic；**不要继续把 ForgedInvariant 当修复依赖**
+  - 有效修复（已验证）：当宿主机 `available_clocksource` 不含 `tsc` 时强制 VM 只用 **1 个 vCPU**（所有时间戳来自单 CPU，不再有跨 vCPU TSC 比较）；1 vCPU 下 installer 能通过 Continue → 许可协议 → 选盘界面（磁盘列表出现 `macOS Base System` 与虚拟盘）；8 vCPU 约在 uptime 141–187s 必 panic
+    - `vmm.py` 新增 `_host_tsc_unstable()` + `sizing()` 中 `if _host_tsc_unstable(): cpus = 1`；`ensure_vm` 提示中注明强制单核原因
+    - 已从 Arch 会话把修复同步进仓库（Arch 里 AI 只改了 U 盘 live rootfs 的 `/usr/local/lib/mac2go/mac2go/vmm.py`；若重建镜像不同步会被覆盖）；同时把 `ocimage` 改为 raw 镜像每次启动都校验补丁（幂等无变化不重写 config），避免 reims-ctl 合并/重建后丢补丁
+    - U 盘上当前 `opencore.img` 已被 Arch 会话注入 Lilu/ForgedInvariant（marker `5:opencore.img`，备份 `/var/lib/mac2go/cache/backups/opencore.img.pre-tsc-fix`）；随 1 vCPU 修复一并保留但不再需要（无害）
+  - 另：reboot 时提示先杀进程，是因为 QEMU 跑在 sway/foot cgroup 而非 systemd 用户 scope；`mac2go-live-user` 已加 liveuser linger + 启动 `user@1000.service`，让 reims-ctl 将 QEMU 放进用户 scope，关机/重启时能正常结束 VM
+  - 存储仍是独立阻塞：当前 U 盘 p3 仅 19G/剩 ~16G、`disk.qcow2` 24G，真装 Tahoe 需要 ≥40–45G 可用；只验证流程不受影响，真装需换 ≥64G（建议 128G）盘
+  - 经验：遇到「界面定格但 QEMU CPU 满/有网络连接」先不要猜下载或 UI；用 QMP 读 vCPU 寄存器 + 从 guest RAM memfd 找 panic 文本，比截图/转圈可靠；macOS 恢复环境无串口，只能这样取证
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证

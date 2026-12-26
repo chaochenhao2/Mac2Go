@@ -46,6 +46,19 @@ def host_prepare(paths) -> tuple[bool, str]:
     return True, "KVM 可用"
 
 
+def _host_tsc_unstable() -> bool:
+    """宿主机 TSC 被内核标记为不可靠时（如 CPU 间 TSC 存在固有偏移），KVM 会让 guest 的
+    多 vCPU TSC 各自补偿、互相漂移；macOS 的 fq_codel 会因跨 CPU 时间戳倒退直接 panic。
+    此时必须让 VM 只用 1 个 vCPU，保证所有时间戳来自同一时间线。"""
+    try:
+        avail = Path(
+            "/sys/devices/system/clocksource/clocksource0/available_clocksource"
+        ).read_text(encoding="utf-8", errors="replace").split()
+    except OSError:
+        return False
+    return "tsc" not in avail
+
+
 def sizing() -> tuple[int, str]:
     cpus_env = os.environ.get("MAC2GO_VM_CPUS")
     mem_env = os.environ.get("MAC2GO_VM_MEMORY")
@@ -75,6 +88,8 @@ def sizing() -> tuple[int, str]:
             cpus = max(1, int(cpus_env))
     except ValueError:
         pass
+    if _host_tsc_unstable():
+        cpus = 1
     mem_str = mem_env or f"{vm_gb}G"
     return cpus, mem_str
 
@@ -316,7 +331,8 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
     else:
         note = state.detail
     mode_text = "GPU 直通(vfio)" if mode == "passthrough" else "Reims vGPU"
-    return True, f"{note}\n资源：CPU {cpus} 核 · 内存 {memory} · 分辨率 {resolution} · 模式 {mode_text}"
+    tsc_note = "（宿主机 TSC 不稳定，强制单核避免 macOS 网络栈 panic）" if cpus == 1 and _host_tsc_unstable() else ""
+    return True, f"{note}\n资源：CPU {cpus} 核{tsc_note} · 内存 {memory} · 分辨率 {resolution} · 模式 {mode_text}"
 
 
 # ---------------------------------------------------------------- 启动

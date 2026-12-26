@@ -366,32 +366,37 @@ def patch_raw_image(raw_path: Path, extra_boot_arg: str = "") -> str:
             raise RuntimeError("config.plist 大小异常")
         raw_xml = fat.read_file(ent["first"], ent["size"])
         cfg = plistlib.loads(raw_xml)
+        config_changed = False
         kernel = cfg.setdefault("Kernel", {})
         patches = list(kernel.get("Patch", []) or [])
         # 去掉旧版本（可能缺 ReplaceMask 的）Mac2Go 补丁，再按当前定义重新追加
         own_comments = {p["Comment"] for p in OC_PATCHES}
-        patches = [p for p in patches if not (isinstance(p, dict) and str(p.get("Comment", "")) in own_comments)]
+        new_patches = [p for p in patches if not (isinstance(p, dict) and str(p.get("Comment", "")) in own_comments)]
         added = len(OC_PATCHES)
         for p in OC_PATCHES:
-            patches.append(dict(p))
-        kernel["Patch"] = patches
+            new_patches.append(dict(p))
+        if new_patches != patches:
+            kernel["Patch"] = new_patches
+            config_changed = True
 
         # 确保 boot-args 带 -v（--verbose-boot 应该已经加了，这里兜底）
         try:
             nvram_add = cfg["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]
             ba = str(nvram_add.get("boot-args", ""))
             parts = ba.split()
-            changed_ba = False
             if "-v" not in parts:
                 parts.append("-v")
-                changed_ba = True
+                config_changed = True
             if extra_boot_arg and extra_boot_arg not in parts:
                 parts.append(extra_boot_arg)
-                changed_ba = True
-            if changed_ba:
+                config_changed = True
+            if config_changed:
                 nvram_add["boot-args"] = " ".join(parts)
         except (KeyError, TypeError):
             pass
+
+        if not config_changed:
+            return f"OC 补丁已是最新：{added} 条补丁（AMD_Vanilla 非单调时间 + IOPCIFamily）"
 
         new_xml = plistlib.dumps(cfg, fmt=plistlib.FMT_XML, sort_keys=False)
         # plistlib 输出可能比原文件大，write_file 会分配新簇
@@ -454,17 +459,17 @@ def ensure_patched_opencore(paths) -> bool:
     except OSError:
         marker_text = ""
 
-    # 当前是 raw 镜像（可能是 reims-ctl 刚合并新 kexts 的 opencore.img）：就地确认补丁
+    # 当前是 raw 镜像（可能是 reims-ctl 刚合并新 kexts 的 opencore.img）：每次都校验补丁，
+    # 这样即使 reims-ctl 之后重建/合并了镜像，下次启动也会重新补上，不会丢失。
     if cur_name and cur_fmt == "raw":
         cur_path = vm_dir / cur_name
         if cur_path.exists():
             want = f"{PATCH_VERSION}:{cur_name}"
-            if marker_text == want:
-                return True
             try:
                 msg = patch_raw_image(cur_path, extra_boot_arg="debug=0x100")
                 _log(paths, f"[{cur_name}] {msg}")
-                marker.write_text(want + "\n", encoding="utf-8")
+                if marker_text != want:
+                    marker.write_text(want + "\n", encoding="utf-8")
                 return True
             except Exception as exc:
                 _log(paths, f"OpenCore 补丁失败（{cur_name}）: {exc!r}")

@@ -191,6 +191,12 @@ python tools/run_test_vm.py --seconds 80
   - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
   - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。
 
+## 4.7 宿主机 TSC 不稳定时的单 vCPU 回退（2026-12-26）
+
+部分 AMD 平台（实测 Ryzen 7 H 255）CPU0 与其它 CPU 的 TSC 相差约 3.2e9 周期（~851ms），Linux 内核把 TSC 标记为不稳定并把 clocksource 切到 `hpet`（`available_clocksource` 不再含 `tsc`）。此时 KVM 每次 vCPU 进入都会重算 TSC，多 vCPU guest 的 TSC 各自漂移；macOS XNU 的 `fq_codel` 网络队列用跨 CPU 的 TSC 时间戳比较，触发 `assertion failed: now >= *pkt_enq_time`（`classq_fq_codel.c:1127`）panic，表现为安装器画面定格但 8 个 vCPU 100% 自旋。
+
+`vmm._host_tsc_unstable()` 检查 `available_clocksource`，缺 `tsc` 时 `sizing()` 强制 `cpus=1`，所有时间戳来自同一 CPU。实测 1 vCPU 下在线恢复安装器可进入许可协议与磁盘选择界面；TSC 正常的机器保持多 vCPU。向 OpenCore 注入 Lilu + ForgedInvariant 已证实无法阻止该 panic。reboot 残留 QEMU 通过 `mac2go-live-user` 开启 liveuser linger + 启动 `user@1000.service`，让 reims-ctl 把 QEMU 放进 systemd 用户 scope 解决。
+
 ## 4.6 slirp DNS 与在线安装器卡死修复（2026-12-26）
 
 - 真机新镜像：NTP 已把主机时钟校准（`tui.log` 记录 UTC 02:24:11，与真实 UTC 一致；macOS 恢复环境顶栏按 UTC 显示、比北京时间慢 8 小时只是时区显示）；偏好自动进 QEMU；但 InstallAssistant 卡在「正在载入安装信息…」，转圈停止、鼠标可动、无 panic；QEMU 仅运行约 4 分钟。

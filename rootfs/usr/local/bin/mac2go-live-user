@@ -19,4 +19,12 @@ chmod 440 /etc/sudoers.d/10-mac2go
 if [ -d /var/lib/mac2go ]; then
     chown -R liveuser:liveuser /var/lib/mac2go 2>/dev/null || true
 fi
+
+# 开启 linger 并启动 liveuser 的 systemd 用户管理器：这样 reims-ctl 会把 QEMU 放进
+# systemd 用户 scope（而不是 sway/foot 的 cgroup），reboot 时能正常等待/结束虚拟机，
+# 不会出现「先杀进程」的警告或残留 QEMU。
+uid=$(id -u liveuser)
+install -d -m 0755 /var/lib/systemd/linger 2>/dev/null || true
+: > /var/lib/systemd/linger/liveuser 2>/dev/null || true
+systemctl start "user@${uid}.service" >/dev/null 2>&1 || true
 exit 0
