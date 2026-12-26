@@ -191,11 +191,24 @@ python tools/run_test_vm.py --seconds 80
   - **安装阶段必须联网**：`vm_state.kind` 为 `fresh / stale / installer / orphan` 时不允许跳过网络，跳过会停在「安装阶段必须联网」页要求重新检测/选网或退出；`installed / importable` 可离线启动。完整向导在跳过网络后检测到安装阶段时也会强制重新选网。
   - 联网成功后把最终网络（例如 WiFi 不可用切到有线）写回偏好；启动前再次保存模式/分辨率。
 
-## 4.7 宿主机 TSC 不稳定时的单 vCPU 回退（2026-12-26）
+## 4.7 TSC 自动修复与多核回退（2026-12-26）
 
-部分 AMD 平台（实测 Ryzen 7 H 255）CPU0 与其它 CPU 的 TSC 相差约 3.2e9 周期（~851ms），Linux 内核把 TSC 标记为不稳定并把 clocksource 切到 `hpet`（`available_clocksource` 不再含 `tsc`）。此时 KVM 每次 vCPU 进入都会重算 TSC，多 vCPU guest 的 TSC 各自漂移；macOS XNU 的 `fq_codel` 网络队列用跨 CPU 的 TSC 时间戳比较，触发 `assertion failed: now >= *pkt_enq_time`（`classq_fq_codel.c:1127`）panic，表现为安装器画面定格但 8 个 vCPU 100% 自旋。
+部分 AMD 平台（实测 Ryzen 7 H 255）CPU0 与其它 CPU 的 TSC 相差约 3.2e9 周期（~851ms），Linux 内核把 TSC 标记为不稳定并把 clocksource 切到 `hpet`（`available_clocksource` 不再含 `tsc`）。此时 KVM 每次 vCPU 进入都会重算 TSC，多 vCPU guest 的 TSC 各自漂移；macOS XNU 的 `fq_codel` 网络队列用跨 CPU 的 TSC 时间戳比较，触发 `assertion failed: now >= *pkt_enq_time`（`classq_fq_codel.c:1127`）panic，表现为安装器画面定格但 8 个 vCPU 100% 自旋。向 OpenCore 注入 Lilu + ForgedInvariant 已证实无法阻止该 panic。
 
-`vmm._host_tsc_unstable()` 检查 `available_clocksource`，缺 `tsc` 时 `sizing()` 强制 `cpus=1`，所有时间戳来自同一 CPU。实测 1 vCPU 下在线恢复安装器可进入许可协议与磁盘选择界面；TSC 正常的机器保持多 vCPU。向 OpenCore 注入 Lilu + ForgedInvariant 已证实无法阻止该 panic。reboot 残留 QEMU 通过 `mac2go-live-user` 开启 liveuser linger + 启动 `user@1000.service`，让 reims-ctl 把 QEMU 放进 systemd 用户 scope 解决。
+### 首选修复：tscsync（UEFI 启动前对齐 TSC）
+- 构建期 `target-setup.sh` 临时安装 `gcc binutils gnu-efi`，把 `scripts/tscsync/tscsync.c`（Zanasin/tscsync v2.2.4，MIT）编译成 systemd-boot 驱动 `/boot/EFI/systemd/drivers/tscsyncx64.efi`；同时安装 `tscsync-report.service`、`tscsync-report`、`tscsync-status`、`/etc/tscsync.conf`。
+- 镜像初始为禁用状态：`/boot/EFI/tscsync/options`=`mode=off`、存在 `disabled`；只有检测到 TSC 问题后才由状态机自动写 `mode=sync` 清除 `disabled`。
+- `tscfix.prepare_boot()`（`wizard._main` 开头调用）按 CPU key（vendor/family/model/stepping/**microcode**/model name）把状态存到 `preferences.json` 的 `tsc.by_cpu`，旧 key 保留：
+  - 无问题：记 `normal`，不处理、默认多核；
+  - 首次遇到问题：本次 1 vCPU + 写 `pending_sync/fail_count=0` 并自动启用 tscsync `mode=sync` → 下次开机 Linux 保留 `tsc`，记 `sync_ok` 自动多核；
+  - 同步后仍 HPET：第一次失败保持 `pending_sync`（`force_retry=True` 清 hang guard 再写 sync，多给一次单核开机重试）；连续第二次失败才记 `single_permanent`、写 `mode=off`+`disabled`，`vmm.sizing()` 对该 CPU key 永久返回 1 vCPU；microcode 变化产生新 key → 自动重新尝试一次 sync，旧永久单核条目仍保留。
+- 兜底：`vmm.sizing()` 若 `tscfix.host_tsc_unstable()` 或 `tscfix.current_is_permanent_single()` 为真则 `cpus=1`；TSC 正常的机器默认多核。
+
+### QEMU 运行期 watchdog
+- `vmm._run_vm_once` 轮询（仅 VM cpus>1）调用 `tscfix.watch_tick()`：每 2 秒轻量读取 vCPU 线程占用、`logs/screen-latest.png` md5、`disk.qcow2` 元数据。
+- 启发式（全 vCPU 忙 + 画面/磁盘 120 秒不变）**只写日志，不停止 VM**（安装器下载/校验可能合法满足）。命中后才做一次只读 guest RAM memfd 扫描（`nice -n 19 ionice -c 3 grep -aob` 找 `classq_fq_codel.c`/`panic(cpu `，60 秒冷却；不再每 5 秒扫 16GB）。
+- 只有确认到 XNU panic 文本才 `on_qemu_tsc_panic`：同样按连续两次失败逻辑更新状态，然后 `reims-ctl stop --force` → `reims-ctl set --cpus 1` → 重启本次 VM；未确认 panic 不动手。
+- 换网卡（e1000）不根治：`fq_codel` 是 XNU 通用 ifclassq 队列，跨 CPU 发包都可能触发；reboot 残留 QEMU 由 `mac2go-live-user` 开启 liveuser linger + `user@1000.service`（QEMU 进 systemd 用户 scope）解决。
 
 ## 4.6 slirp DNS 与在线安装器卡死修复（2026-12-26）
 

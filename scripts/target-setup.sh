@@ -111,10 +111,12 @@ fi
 log "叠加 Mac2Go rootfs 文件"
 cp -a "$ROOTFS"/. /
 # 可执行权限
-for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util mac2go-screen-watch mac2go-vm-netwatch; do
+for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-user mac2go-vm-run mac2go-reims-util mac2go-screen-watch mac2go-vm-netwatch tscsync-status; do
     [ -e "/usr/local/bin/$f" ] && chmod 755 "/usr/local/bin/$f"
 done
 [ -e /usr/local/bin/mac2go-hotkeyd ] && chmod 755 /usr/local/bin/mac2go-hotkeyd
+[ -e /usr/local/libexec/tscsync-report ] && chmod 755 /usr/local/libexec/tscsync-report
+chmod 644 /etc/tscsync.conf 2>/dev/null || true
 mkdir -p /usr/local/lib/mac2go
 rm -rf /usr/local/lib/mac2go/mac2go
 cp -a "$PAYLOAD/src/launcher/mac2go" /usr/local/lib/mac2go/mac2go
@@ -129,7 +131,7 @@ find /etc/systemd/system /etc/udev/rules.d /etc/mac2go /etc/sysctl.d -type f -na
 
 log "启用 systemd 单元"
 systemctl mask systemd-firstboot.service || true
-systemctl enable mac2go-data.service mac2go-live-user.service mac2go-hotkeyd.service
+systemctl enable mac2go-data.service mac2go-live-user.service mac2go-hotkeyd.service tscsync-report.service
 systemctl enable NetworkManager.service
 # 联网后 NTP 校时（避免 RTC 被当成 UTC 导致系统/传给 macOS 的时间偏移）
 systemctl enable systemd-timesyncd.service
@@ -150,6 +152,43 @@ mkdir -p /boot/EFI/BOOT /boot/loader/entries
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /boot/EFI/BOOT/BOOTX64.EFI
 mkdir -p /boot/EFI/systemd
 cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /boot/EFI/systemd/systemd-bootx64.efi
+
+log "编译 tscsync UEFI 驱动（修复 AMD 宿主机 TSC 不同步，systemd-boot 菜单前运行）"
+pacman -S --noconfirm --needed gcc binutils gnu-efi
+LIBEFI=$(find /usr/lib /usr/lib64 -name 'libefi.a' 2>/dev/null | head -n1 || true)
+LIBGNUEFI=$(find /usr/lib /usr/lib64 -name 'libgnuefi.a' 2>/dev/null | head -n1 || true)
+CRT0=$(find /usr/lib /usr/lib64 -name 'crt0-efi-x86_64.o' 2>/dev/null | head -n1 || true)
+TSC_LDS=$(find /usr/lib /usr/lib64 /usr/include -name 'elf_x86_64_efi.lds' 2>/dev/null | head -n1 || true)
+EFI_HDR=$(find /usr/include -path '*/efi/efi.h' 2>/dev/null | head -n1 || true)
+if [ -z "$LIBEFI" ] || [ -z "$LIBGNUEFI" ] || [ -z "$CRT0" ] || [ -z "$TSC_LDS" ] || [ -z "$EFI_HDR" ]; then
+    echo "tscsync 编译依赖路径缺失: LIBEFI=$LIBEFI LIBGNUEFI=$LIBGNUEFI CRT0=$CRT0 LDS=$TSC_LDS EFI_HDR=$EFI_HDR" >&2
+    find /usr/lib /usr/include -path '*gnu-efi*' -o -name 'libefi.a' -o -name 'efi.h' 2>/dev/null | head -30 >&2 || true
+    exit 1
+fi
+EFI_INC=$(dirname "$EFI_HDR")
+EFI_LIB=$(dirname "$LIBEFI")
+GNUEFI_LIB=$(dirname "$LIBGNUEFI")
+gcc -I"$EFI_INC" -I"$EFI_INC/x86_64" -I"$EFI_INC/protocol" \
+    -DCONFIG_x86_64 -DGNU_EFI_USE_MS_ABI -std=c11 -maccumulate-outgoing-args \
+    -mno-red-zone -mno-avx -mgeneral-regs-only -fPIC -fPIE -O2 -Wall -Wextra \
+    -fno-strict-aliasing -ffreestanding -fno-stack-protector -fno-merge-all-constants \
+    -fshort-wchar -c "$PAYLOAD/scripts/tscsync/tscsync.c" -o /tmp/tscsync.o
+ld -nostdlib --warn-common --no-undefined --fatal-warnings --build-id=sha1 \
+    -z norelro -z nocombreloc -pie -Bsymbolic --no-dynamic-linker \
+    -L"$EFI_LIB" -L"$GNUEFI_LIB" -T "$TSC_LDS" "$CRT0" /tmp/tscsync.o -o /tmp/tscsync.so \
+    -lefi -lgnuefi "$(gcc -print-libgcc-file-name)"
+objcopy -j .text -j .sdata -j .data -j .dynamic -j .rodata -j .rel -j .rela \
+    -j .rel.* -j .rela.* -j .rel* -j .rela* -j .areloc -j .reloc \
+    -O efi-bsdrv-x86_64 --subsystem=11 /tmp/tscsync.so /tmp/tscsyncx64.efi
+file /tmp/tscsyncx64.efi 2>/dev/null || ls -la /tmp/tscsyncx64.efi
+mkdir -p /boot/EFI/systemd/drivers /boot/EFI/tscsync
+install -m 0644 /tmp/tscsyncx64.efi /boot/EFI/systemd/drivers/tscsyncx64.efi
+# 初始禁用驱动：首次在有 TSC 问题的 CPU 上启动后，由启动器自动检测并启用 sync
+printf 'mode=off\n' > /boot/EFI/tscsync/options
+: > /boot/EFI/tscsync/disabled
+rm -f /boot/EFI/tscsync/pending /boot/EFI/tscsync/returned1 /boot/EFI/tscsync/returned2 /boot/EFI/tscsync/returned3
+ls -la /boot/EFI/systemd/drivers /boot/EFI/tscsync
+pacman -Rns --noconfirm gcc binutils gnu-efi >/dev/null 2>&1 || true
 cat > /boot/loader/loader.conf <<'EOF'
 default arch.conf
 timeout 1

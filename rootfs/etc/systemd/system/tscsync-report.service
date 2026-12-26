@@ -1,0 +1,11 @@
+[Unit]
+Description=Record tscsync result and clear its hang guard
+RequiresMountsFor=/boot
+Before=system-update-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/tscsync-report
+
+[Install]
+WantedBy=multi-user.target

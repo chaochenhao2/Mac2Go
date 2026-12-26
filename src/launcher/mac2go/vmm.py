@@ -88,7 +88,13 @@ def sizing() -> tuple[int, str]:
             cpus = max(1, int(cpus_env))
     except ValueError:
         pass
-    if _host_tsc_unstable():
+    # 宿主机 TSC 不稳定（多核会 panic）或该 CPU 已被标记永久单核（连续两次同步失败）→ 1 vCPU
+    try:
+        from . import tscfix as _tscfix
+        force_single = _tscfix.host_tsc_unstable() or _tscfix.current_is_permanent_single()
+    except Exception:
+        force_single = _host_tsc_unstable()
+    if force_single:
         cpus = 1
     mem_str = mem_env or f"{vm_gb}G"
     return cpus, mem_str
@@ -331,7 +337,17 @@ def ensure_vm(ui: tui.UI, paths, mode: str, resolution: str) -> tuple[bool, str]
     else:
         note = state.detail
     mode_text = "GPU 直通(vfio)" if mode == "passthrough" else "Reims vGPU"
-    tsc_note = "（宿主机 TSC 不稳定，强制单核避免 macOS 网络栈 panic）" if cpus == 1 and _host_tsc_unstable() else ""
+    tsc_note = ""
+    if cpus == 1:
+        try:
+            from . import tscfix as _tscfix
+            if _tscfix.current_is_permanent_single():
+                tsc_note = "（TSC 同步修复连续失败，永久单核）"
+            elif _tscfix.host_tsc_unstable():
+                tsc_note = "（宿主机 TSC 不稳定，本次单核；下次开机自动尝试 tscsync 修复）"
+        except Exception:
+            if _host_tsc_unstable():
+                tsc_note = "（宿主机 TSC 不稳定，强制单核避免 macOS 网络栈 panic）"
     return True, f"{note}\n资源：CPU {cpus} 核{tsc_note} · 内存 {memory} · 分辨率 {resolution} · 模式 {mode_text}"
 
 
@@ -440,7 +456,7 @@ def _clear_last_error(paths) -> None:
         pass
 
 
-def _run_vm_once(paths, min_alive: float = 8.0) -> tuple[bool, str]:
+def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True) -> tuple[bool, str]:
     """启动一次 VM 并等它结束。返回 (是否稳定运行过, 错误摘要)。"""
     rc, out = reimsctl.run_ctl(
         ["start", pth.VM_NAME], paths, timeout=None,
@@ -456,6 +472,7 @@ def _run_vm_once(paths, min_alive: float = 8.0) -> tuple[bool, str]:
     seen_running = False
     stopped_checks = 0
     state = ""
+    watch_state = None
     while True:
         time.sleep(2)
         state = _vm_state(paths)
@@ -464,6 +481,32 @@ def _run_vm_once(paths, min_alive: float = 8.0) -> tuple[bool, str]:
         if running:
             seen_running = True
             stopped_checks = 0
+            if allow_tsc_restart:
+                try:
+                    from . import tscfix as _tscfix
+                    if watch_state is None:
+                        watch_state = _tscfix.watch_new(paths)
+                    res = _tscfix.watch_tick(paths, watch_state)
+                    if res and res.get("action") == "panic_confirmed":
+                        _log_line(paths, f"[tscfix] 确认 guest XNU panic：{res.get('match', '')}；"
+                                          "自动停止当前 VM，改为 1 vCPU 重启")
+                        reimsctl.run_ctl(["stop", pth.VM_NAME, "--force"], paths, timeout=120,
+                                         on_line=lambda line: _log_line(paths, line))
+                        for _ in range(30):
+                            st = _vm_state(paths)
+                            if not (st.startswith(("running", "paused"))
+                                    or ("(pid " in st and not st.startswith("stopped"))):
+                                break
+                            time.sleep(1)
+                        rc2, out2 = reimsctl.run_ctl(
+                            ["set", pth.VM_NAME, "--cpus", "1"], paths, timeout=240,
+                            on_line=lambda line: _log_line(paths, line),
+                        )
+                        _log_line(paths, f"[tscfix] reims-ctl set --cpus 1 rc={rc2} "
+                                          f"{(out2 or '').strip()[-200:]}")
+                        return _run_vm_once(paths, min_alive=min_alive, allow_tsc_restart=False)
+                except Exception as exc:
+                    _log_line(paths, f"[tscfix] watchdog 异常: {exc!r}")
         else:
             if not seen_running and time.time() - t0 < 30:
                 continue  # 刚启动还没进入 running 状态，多等一会

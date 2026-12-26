@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 
-from . import hwdetect, netwizard, tui, vmm
+from . import hwdetect, netwizard, tscfix, tui, vmm
 from .netwizard import run_cmd
 from .paths import Paths
 from .store import Store
@@ -533,6 +533,12 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
 def _main(stdscr, paths: Paths, store: Store) -> None:
     ui = tui.UI(stdscr)
     try:
+        # 全自动 TSC 检查：无问题不处理；有问题自动写状态并安排下次开机 tscsync，
+        # 本次由 vmm.sizing() 自动 1 vCPU；连续两次失败则永久单核（无任何 UI 询问）。
+        try:
+            tscfix.prepare_boot(store, paths)
+        except Exception as exc:
+            _tui_log(paths, f"tscfix 启动检查异常（忽略）：{exc!r}")
         # 偏好判定：只有 preferences.json 存在且字段完整、有意义（WiFi 已保存密码等）才自动启动；
         # 没有有效偏好直接进入完整设置向导（不显示自动启动欢迎页）。
         pref = store.preferences()
@@ -662,7 +668,12 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
             return
 
         # 完整向导完成 → 写入 preferences.json，下次开机按偏好自动进入
-        store.save_preferences(_make_pref(net, mode, resolution, gpu_pci))
+        # 保留已有的 tsc 自动状态记录（首次写入偏好时也不能丢掉）
+        new_pref = _make_pref(net, mode, resolution, gpu_pci)
+        old_pref = store.preferences()
+        if isinstance(old_pref, dict) and isinstance(old_pref.get("tsc"), dict):
+            new_pref["tsc"] = old_pref["tsc"]
+        store.save_preferences(new_pref)
         _tui_log(paths, f"写入启动偏好：网络={net.kind} 模式={mode} 分辨率={resolution}")
         ui.busy("3/3 虚拟机", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
         vmm.spawn_vm(paths)
