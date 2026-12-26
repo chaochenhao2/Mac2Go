@@ -22,7 +22,7 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 
 ## 上游与事实（2026-12-19 调研）
 
-- `steelbrain/reims-vgpu`（Reims vGPU）：QEMU 虚拟 GPU `reims-graphics-pci`，Metal → Vulkan（metal2vulkan）。预编译发行包 `reims-vgpu-2026-12-17.85d71eb-linux-x86_64.tar.gz`（254 MB）内含 `reims-ctl`、`reims-restore`、`reims-util`、改过的 QEMU（内建 reims-vgpu 设备）、guest kexts 与 option ROM。Linux 版在 Debian 13 构建，需 glibc ≥ 2.41、Vulkan 驱动。系统内核要求 ≥ 6.13、KVM、`/dev/udmabuf`。
+- `steelbrain/reims-vgpu`（Reims vGPU）：QEMU 虚拟 GPU `reims-graphics-pci`，Metal → Vulkan（metal2vulkan）。预编译发行包当前使用 `reims-vgpu-2026-12-25.481482c-linux-x86_64.tar.gz`（279 MB，nightly，含 WindowServer 编译卡死修复）内含 `reims-ctl`、`reims-util`、改过的 QEMU（内建 reims-vgpu 设备）、guest kexts 与 option ROM（旧 `2026-12-17.85d71eb` 备份在 `D:\_work\reims-cache\`）。Linux 版在 Debian 13 构建，需 glibc ≥ 2.41、Vulkan 驱动。系统内核要求 ≥ 6.13、KVM、`/dev/udmabuf`。
 - Reims OS：CachyOS/Arch 系 live ISO（`archiso` 构建，sway + foot + NetworkManager + Calamares + reims-vgpu），可直接参考其包列表（`D:\_work\reims-cache\reimsos.pkgs.txt`）与 live 会话脚本（`D:\_work\reims-cache\profile\`）。
 - `reims-ctl` 常用命令：`create NAME --macos tahoe [--dir DIR] --cpus N --memory 8G --resolution 1920x1080 --borderless true --gpu auto --audio true`；`set NAME --resolution WxH --borderless true ...`；`start NAME`（开窗口；Linux 上 QEMU 跑在 systemd 用户 scope `reims-ctl-NAME.scope`，需要用户级 systemd + sway 会话）；`command NAME -o launch.sh` 可导出实际 QEMU 命令；`gpus` 列出可用 GPU；`list --json`。
 - 状态目录：`XDG_CONFIG_HOME`（`vms.toml`、`install.toml`）、`XDG_DATA_HOME`（`vms/NAME`、`qemu/`、`installers/`）、`XDG_CACHE_HOME`。
@@ -147,7 +147,14 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - `net.log`: `DNS 探测 223.5.5.5: swscan.apple.com A=11 HTTPS(65)=3`，已写 resolv.conf 首选 223.5.5.5；NTP 成功 UTC 03:17:49（主机真实时间正确）
   - `vm-net.log`：guest 确实连上 Apple（17.179.124.120:443、17.57.145.139:5223 APNs、23.11.38.161:80、`120.232.104.155:443`=swscan/mesu.apple.com、`120.241.224.167:443`、`183.240.239.20:80`=xp.apple.com 等），CPU 活跃（5s ticks 500~5855）；`screen-prev=恢复主菜单`，`screen-latest=安装器正在载入安装信息`，QEMU 日志 03:23:15Z 硬断电结束
   - 关键观察：Apple 更新/CDN 连接从 03:22:57Z 才开始，03:23:15Z 就断电，安装器打开后仅 ~15–20 秒用户就断电了；在线安装器加载信息阶段主线程同步等待时转圈会停，可能只是还在下载/校验（上游称在线安装会下载 ~7GB）
-  - 待验证：让用户到「正在载入安装信息」后至少等 5–10 分钟；若仍不动，再给 `vm-netwatch` 加 `ss -tinp` 字节计数判断是真下载还是 TLS 卡住；`screen-watch.log` 记录每帧 md5 判断画面是否刷新
+    - 待验证：让用户到「正在载入安装信息」后至少等 5–10 分钟；若仍不动，再给 `vm-netwatch` 加 `ss -tinp` 字节计数判断是真下载还是 TLS 卡住；`screen-watch.log` 记录每帧 md5 判断画面是否刷新
+- [x] 升级 Reims vGPU 修复 macOS UI 冻结（2026-12-26）：
+  - 用户反馈：不是下载等待，UI 完全停住、点击无反应（鼠标是 QEMU/宿主光标），macOS 系统/WindowServer 冻结；日志对照：QEMU 进程 CPU 仍忙且连上 Apple CDN，但 `metal2vulkan-degrade-device-color-conversion` 在 InstallAssistant 启动后停止增长（显示刷新基本冻结），符合图形/WindowServer 被阻塞
+  - 上游提交：`bd76181 Leave a compile thread for another context`（2026-12-21，编译池被其它 context 占满时扫描输出/WindowServer 回复被卡住；每个 context 最多占 N-1 个 worker）、`914667a Grant the scanout without waiting for every app`（2026-12-23，扫描输出 grant 不再等所有 app 的编译）；我们原来用的 2026-12-17.85d71eb 早于这些修复；另有 `73be55c`、`c9ee353` 等后续修复
+  - 升级：下载 `reims-vgpu-2026-12-25.481482c-linux-x86_64.tar.gz`（279,216,652 字节，SHA-256 `44bb1c147c3cedfdf80b844d16218f4205dbd94451c226adde69c4ddb377f807` 校验通过）替换 `D:\_work\reims-cache\reims-vgpu-linux-x86_64.tar.gz`，旧 12-17 包备份为 `reims-vgpu-2026-12-17.85d71eb-linux-x86_64.tar.gz`；未动 Windows 的 Reims-Go/WSMData
+  - 新包 `reims-ctl 2026-12-25.481482c (481482ca)`；首次启动时新 reims-ctl 会自动把 `opencore-mac2go.img` 里旧的 Reims guest kext 替换为当前版本的 kext（保留自定义 config/补丁）
+  - 已重新构建（`MAC2GO_BUILD_OK`，110s）并增量刷入 U 盘（写入 6463.0MB，保留 `MAC2GO_SHARE`，DONE）
+- [ ] 真机验证新 Reims（2026-12-25）是否解决 InstallAssistant 打开后 UI 冻结；若仍冻结，下一步测试降低分辨率（1920x1080）或用 vmware-svga 对照；读 `logs/qemu.log` 看 degradation counts 是否继续增长、`logs/screen-latest.png`、`logs/vm-net.log`
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证

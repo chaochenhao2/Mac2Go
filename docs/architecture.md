@@ -145,7 +145,7 @@
 |---|---|---|
 | `alpine-virt.iso`（3.25.1） | 68 MB | 清华 Alpine 镜像（仅作构建机，内存运行） |
 | `archlinux-bootstrap.tar.zst`（2026.12.01） | 128 MB | 清华 Arch 镜像（目标根底包 + pacman） |
-| `reims-vgpu-linux-x86_64.tar.gz`（2026-12-17.85d71eb） | 254 MB | GitHub release（gh-proxy.org 加速） |
+| `reims-vgpu-linux-x86_64.tar.gz`（2026-12-25.481482c nightly） | 279 MB | GitHub release（gh-proxy.org 加速）；SHA-256 `44bb1c14...f807`；旧 12-17 包备份在 `D:\_work\reims-cache\` |
 | `bundled/OpenCore-1.0.8-RELEASE.zip` | 10.1 MiB | acidanthera/OpenCorePkg（内置进系统，免首次联网） |
 | `bundled/OcBinaryData-32500d5e….zip` | 7.8 MiB | acidanthera/OcBinaryData（内置，picker 图标/开机音） |
 | `bundled/edk2-ovmf-202608-1-any.pkg.tar.zst` | 5.2 MiB | archive.archlinux.org（reims-util 固定版本 OVMF，内置） |
