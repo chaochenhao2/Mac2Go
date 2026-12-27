@@ -208,4 +208,10 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
 - [x] GitHub 仓库与发行版（2026-12-27）：仓库 https://github.com/chaochenhao2/Mac2Go（public，main 已推送）；Release `v2026.12.27` 上传 10G raw 镜像的 7z 分卷 `mac2go-2026-12-27.img.7z.001`（1.99GB）+ `.002`（475MB）。构建产物 GitHub Release 单文件上限 2GiB，故用 `7z a -t7z -v1900m` 分卷；`gh` 环境里 `GH_TOKEN`（ghu_）无 createRepository 权限，需 `unset GH_TOKEN` 用 keyring 的 gho_ 账号；全局 git 配置有 `url.https://gh-proxy.org/https://github.com/.insteadOf=https://github.com/`，推送时用临时 `GIT_CONFIG_GLOBAL=D:/_work/gitconfig_github`（仅含 gh credential helper）直连 github.com；`gh release create` 需显式 `-R chaochenhao2/Mac2Go`（否则 gh 因 remote 被代理改写报未知主机）
-- [x] 本地宣传视频（2026-12-27）：`video/` 已加入 `.gitignore`（不入库）；`python video/make_promo.py --render` 用 Pillow + numpy 程序化生成 1080p30 / 42 秒宣传片 `video/mac2go-promo.mp4`（H.264 + 合成 AAC 背景音乐，约 8MB），`--preview` 导出关键帧；`video/poster.png` 为封面。注意 `consolab.ttf`（Consolas）不含中文，含中文的文字必须用 `msyh.ttc/msyhbd.ttc`，特殊符号 `⇄` 也缺字形（用 `→`）
+- [x] 本地宣传视频（2026-12-27；同日按用户反馈「一股廉价的AI感」重做）：`video/` 已加入 `.gitignore`（不入库）；`python video/make_promo.py --render` 用 Pillow + numpy 程序化生成 1080p30 / 45 秒宣传片 `video/mac2go-promo.mp4`（H.264 + 合成 AAC 背景音乐），`--preview` 导出关键帧；`video/poster.png`（t=2.8s）为封面
+  - 美术方向：弃用蓝紫渐变/星空网格/发光大字/圆角卡片图标模板，改为近黑炭底 + 暖白 + 单一琥珀强调色的极简纪录片/编辑风；胶片颗粒（3 张轮播噪声）+ 暗角；细线分隔；硬切 + 位移动效
+  - 字体：`C:/Windows/Fonts/NotoSerifSC-VF.ttf`（可变字体，加载后 `set_variation_by_axes([900])` 取最粗）做中文大标题；`CascadiaMono.ttf` 做工程标签（**不含中文**，中文必须用 `Noto Sans SC Medium (TrueType).otf` 或 Serif）；`Source Han Serif SC Heavy (TrueType).ttf` 实测会缺 `U`、全角标点等字形出现 tofu，别用
+  - 画面主体用真实素材：`out/test/shot-05.png`（1280x800 真实 TUI 欢迎页，裁 `(0,0,1280,470)` 并压暗底色后缩到 1140x419 嵌入）；runtime 场景是 `tui.log/vm-start.log/net.log` 里脱敏后的真实日志行（已去除 WiFi SSID / IP）
+  - 音频：低频 drone（55Hz/110Hz 轻微失谐 + 慢呼吸）+ 低频带通空气噪声 + 场景 sub hit + 稀疏 FM 玻璃铃声（A 小调，交替声道 + 回声）+ 与 problem 打字 / runtime 行出现同步的 click + 转场气声；tanh(×2.0) 软限幅、峰值 0.90（mean ≈ -20 dB / max ≈ -0.8 dB）
+  - 码率经验：每帧轮播颗粒噪声在 CRF 18 下码率可达 25 Mbps（45s 约 138MB），ffmpeg 必须加 `-crf 21 -maxrate 7M -bufsize 14M`（当前 45s ≈ 26.5MB / 4.9 Mbps）；噪声强度已压到 `abs(n)*7, 上限 13`
+  - 早期版本注意点（保留备查）：Consolas/`consolab.ttf` 不含中文，`⇄` 缺字形用 `→`
