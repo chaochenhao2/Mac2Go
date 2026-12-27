@@ -1,0 +1,11 @@
+#!/bin/sh
+# 在 Linux 真正 reboot/poweroff 前调用：
+# 1) 用 magic close 关闭硬件 watchdog（避免 "watchdog0: watchdog did not stop!" 警告）
+# 2) sync 所有可写挂载（p3 / ESP），根 ext4 在 VM 期间已是只读
+for w in /dev/watchdog /dev/watchdog0 /dev/watchdog1; do
+    if [ -c "$w" ]; then
+        printf 'V' > "$w" 2>/dev/null || true
+    fi
+done
+sync
+exit 0

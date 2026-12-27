@@ -1,4 +1,5 @@
 #!/bin/sh
 # Mac2Go 启动器入口
 export PYTHONPATH="/usr/local/lib/mac2go${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
 exec python3 -m mac2go "$@"

@@ -420,6 +420,24 @@ def _close_sway() -> None:
         run_cmd(["swaymsg", "exit"], timeout=10)
 
 
+def _remount_root(paths, readonly: bool) -> bool:
+    """VM 运行前把根 ext4 挂成只读（运行期写入都在 p3/ESP/tmpfs），避免硬断电后重复 fsck。"""
+    target = "ro" if readonly else "rw"
+    run_cmd(priv() + ["sync"], timeout=30)
+    rc, out = run_cmd(priv() + ["mount", "-o", f"remount,{target}", "/"], timeout=20)
+    _log_line(paths, f"[rootfs] remount root {target} rc={rc} {(out or '').strip()[:160]}")
+    return rc == 0
+
+
+def _host_power_action(paths, action: str) -> None:
+    """guest 在 macOS 里关机/重启后，让 Linux 执行真正的关机/重启。"""
+    verb = "poweroff" if action == "poweroff" else "reboot"
+    _log_line(paths, f"[qemupower] guest 请求 {action}：Linux 执行 systemctl {verb}（根分区保持只读）")
+    run_cmd(priv() + ["sync"], timeout=30)
+    rc, out = run_cmd(priv() + ["systemctl", "--no-block", verb], timeout=20)
+    _log_line(paths, f"[qemupower] systemctl {verb} rc={rc} {(out or '').strip()[:200]}")
+
+
 def _vm_state(paths) -> str:
     """reims-ctl show 的 state 一行，例如 'running (pid 674)' / 'stopped: ...'。"""
     rc, out = reimsctl.run_ctl(["show", pth.VM_NAME], paths, timeout=20)
@@ -456,7 +474,8 @@ def _clear_last_error(paths) -> None:
         pass
 
 
-def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True) -> tuple[bool, str]:
+def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True,
+                 power_watcher=None) -> tuple[bool, str]:
     """启动一次 VM 并等它结束。返回 (是否稳定运行过, 错误摘要)。"""
     rc, out = reimsctl.run_ctl(
         ["start", pth.VM_NAME], paths, timeout=None,
@@ -478,6 +497,18 @@ def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True) 
         state = _vm_state(paths)
         running = state.startswith(("running", "paused")) or (
             "(pid " in state and not state.startswith("stopped"))
+        action = power_watcher.get_action() if power_watcher is not None else None
+        if action == "reboot" and running:
+            _log_line(paths, "[qemupower] guest 请求重启：停止当前 QEMU（等待断电），随后 Linux 真重启")
+            reimsctl.run_ctl(["stop", pth.VM_NAME, "--force"], paths, timeout=120,
+                             on_line=lambda line: _log_line(paths, line))
+            for _ in range(30):
+                st = _vm_state(paths)
+                if not (st.startswith(("running", "paused"))
+                        or ("(pid " in st and not st.startswith("stopped"))):
+                    break
+                time.sleep(1)
+            return True, ""
         if running:
             seen_running = True
             stopped_checks = 0
@@ -504,7 +535,8 @@ def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True) 
                         )
                         _log_line(paths, f"[tscfix] reims-ctl set --cpus 1 rc={rc2} "
                                           f"{(out2 or '').strip()[-200:]}")
-                        return _run_vm_once(paths, min_alive=min_alive, allow_tsc_restart=False)
+                        return _run_vm_once(paths, min_alive=min_alive, allow_tsc_restart=False,
+                                            power_watcher=power_watcher)
                 except Exception as exc:
                     _log_line(paths, f"[tscfix] watchdog 异常: {exc!r}")
         else:
@@ -514,7 +546,10 @@ def _run_vm_once(paths, min_alive: float = 8.0, allow_tsc_restart: bool = True) 
             if stopped_checks >= 2:
                 break
     alive = time.time() - t0
-    _log_line(paths, f"=== VM session ended: state={state!r} seen_running={seen_running} alive={alive:.1f}s ===")
+    action = power_watcher.get_action() if power_watcher is not None else None
+    _log_line(paths, f"=== VM session ended: state={state!r} seen_running={seen_running} alive={alive:.1f}s action={action!r} ===")
+    if action in ("poweroff", "reboot") and seen_running:
+        return True, ""
     if not seen_running or alive < min_alive:
         return False, f"VM 未能稳定启动（state={state!r}，仅运行 {alive:.1f}s）"
     return True, ""
@@ -539,6 +574,19 @@ def vm_start_main() -> int:
         ocimage.ensure_patched_opencore(paths)
     except Exception as exc:
         _log_line(paths, f"[ocimage] 异常: {exc!r}")
+
+    # VM 运行前把根 ext4 挂为只读（运行期日志在 p3/tmpfs，ESP 与 p3 仍是独立可写挂载）。
+    # 这样无论用户长按电源还是正常重启，根 ext4 都会保持 clean，不再每次开机 fsck 修复。
+    _remount_root(paths, True)
+
+    watcher = None
+    try:
+        from . import qemupower
+        watcher = qemupower.QemuPowerWatcher(paths, lambda m: _log_line(paths, m))
+        watcher.start()
+    except Exception as exc:
+        _log_line(paths, f"[qemupower] 启动监听失败: {exc!r}")
+
     code = 1
     if mode == "passthrough":
         code = start_passthrough(payload, paths)
@@ -548,7 +596,7 @@ def vm_start_main() -> int:
                 "Run 'mac2go logs' for details.",
             ])
     else:
-        ok, err = _run_vm_once(paths)
+        ok, err = _run_vm_once(paths, power_watcher=watcher)
         if ok:
             code = 0
         else:
@@ -556,7 +604,7 @@ def vm_start_main() -> int:
             _log_line(paths, "=== 回退：改用 vmware-svga（无 GPU 加速）重试一次 ===")
             set_ok, set_out = _set_graphics(paths, "vmware-svga")
             if set_ok:
-                ok2, err2 = _run_vm_once(paths)
+                ok2, err2 = _run_vm_once(paths, power_watcher=watcher)
                 if ok2:
                     code = 0
                 else:
@@ -575,6 +623,16 @@ def vm_start_main() -> int:
                     "Switching to vmware-svga fallback failed.",
                     "Run 'mac2go logs' for details: /var/lib/mac2go/logs/vm-start.log",
                 ] + _diag_summary(paths))
+
+    guest_action = watcher.get_action() if watcher is not None else None
+    if watcher is not None:
+        watcher.stop()
+    if guest_action in ("poweroff", "reboot"):
+        _log_line(paths, f"=== vm-start 跟随 guest 执行 Linux {guest_action} ===")
+        _host_power_action(paths, guest_action)
+        return 0
+
+    _remount_root(paths, False)
     _log_line(paths, f"=== vm-start exit code={code} ===")
     _close_sway()
     return code

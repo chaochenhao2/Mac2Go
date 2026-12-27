@@ -184,6 +184,12 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
   - 诊断：`tscsync-status` 查看 `current clocksource`/kernel TSC 日志/`RESULT: all APs in sync`；失败时看 `logs/tui.log` 的 `[tscfix] TSC 自动决策`、`logs/vm-start.log`、`/run/tscsync-result.txt`；换网卡（e1000）不根治：`fq_codel` 是 XNU 通用 ifclassq，跨 CPU 发包都可能触发
   - 已重新构建（`MAC2GO_BUILD_OK`，171s；日志确认生成的 `tscsyncx64.efi` 为 PE32+ EFI boot service driver，190891 字节，ESP 初始 `options=mode=off` + `disabled`）并增量刷入 U 盘（写入 4756.0MB，保留 `MAC2GO_SHARE`，DONE）；另修复 `mac2go-live-user` 同步启动 `user@1000.service` 导致启动卡在 fsck `MAC2GO: clean` 画面（改为 `--no-block`，`46427e0`，刷盘写入 4318MB）
   - **真机验证通过（2026-12-27，用户确认）**：tscsync 自动修复流程生效，macOS 虚拟机多核运行不再卡死/panic；剩余仅为 29G U 盘空间不足，真装完整 Tahoe 需更换 ≥64G（建议 128G）盘
+- [x] 避免 ext4 重复修复 + 跟随 macOS 关机/重启 + 关闭硬件 watchdog（2026-12-27）：
+  - 根因：VM 运行期间 Linux 根 ext4 仍 rw，日志/截图不断写入，长按断电必然留下 dirty journal，下次开机 fsck 清 orphan inode 停在 `MAC2GO: clean` 画面
+  - 解决：`vmm.vm_start_main` 在启动 QEMU 前 `sync` 并 `mount -o remount,ro /`，VM 停止/失败回到 tty1 时再 remount rw；VM 期间可写数据全部外移：`mac2go-data-mount` 把 `/var/lib/mac2go/logs` bind 到 p3 `Mac2Go/logs`（exFAT 无 journal，硬断电不 fsck；无共享分区则 tmpfs）；`journald` 改 `Storage=volatile`（`rootfs/etc/systemd/journald.conf.d/99-mac2go.conf`）；fstab 把 `/tmp`、`/var/lib/NetworkManager`、`/var/lib/systemd/timesync` 挂 tmpfs；`mac2go`/`mac2go-vm-run` 设 `PYTHONDONTWRITEBYTECODE=1`
+  - 新增 `src/launcher/mac2go/qemupower.py`：后台连接 QEMU QMP 事件；`SHUTDOWN reason=guest-shutdown` → 等 QEMU 退出/VM 停止后执行 Linux `systemctl poweroff`；`SHUTDOWN reason=guest-reset` 或运行 >10s 后的 `RESET` → 先 `reims-ctl stop --force` 等 QEMU 断电，再执行 Linux `systemctl reboot`，根分区保持 ro 不污染 ext4；日志 `vm-start.log` 有 `[qemupower]`
+  - 看门狗无法停止：新增 `rootfs/usr/lib/systemd/system-shutdown/mac2go-shutdown`（系统真正 reboot/poweroff 前向 `/dev/watchdog*` 写 `V` magic close + `sync`），修复 `watchdog0: watchdog did not stop!`
+  - 已重新构建（`MAC2GO_BUILD_OK`）并增量刷盘（第一次 err=21，重跑 DONE 写入 4114MB，保留 `MAC2GO_SHARE`）
 - [ ] 可选改进：macOS 恢复环境时间显示为 UTC（时区未设置），可在 OpenCore NVRAM/系统设置里设时区；线上安装器如仍不稳定，考虑支持大容量盘时的 `reims-ctl create --macos 26.6.2 --offline --network false` + `install-macos.sh` 离线流程
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证

@@ -208,7 +208,12 @@ python tools/run_test_vm.py --seconds 80
 - `vmm._run_vm_once` 轮询（仅 VM cpus>1）调用 `tscfix.watch_tick()`：每 2 秒轻量读取 vCPU 线程占用、`logs/screen-latest.png` md5、`disk.qcow2` 元数据。
 - 启发式（全 vCPU 忙 + 画面/磁盘 120 秒不变）**只写日志，不停止 VM**（安装器下载/校验可能合法满足）。命中后才做一次只读 guest RAM memfd 扫描（`nice -n 19 ionice -c 3 grep -aob` 找 `classq_fq_codel.c`/`panic(cpu `，60 秒冷却；不再每 5 秒扫 16GB）。
 - 只有确认到 XNU panic 文本才 `on_qemu_tsc_panic`：同样按连续两次失败逻辑更新状态，然后 `reims-ctl stop --force` → `reims-ctl set --cpus 1` → 重启本次 VM；未确认 panic 不动手。
-- 换网卡（e1000）不根治：`fq_codel` 是 XNU 通用 ifclassq 队列，跨 CPU 发包都可能触发；reboot 残留 QEMU 由 `mac2go-live-user` 开启 liveuser linger + `user@1000.service`（QEMU 进 systemd 用户 scope）解决。
+- 换网卡（e1000）不根治：`fq_codel` 是 XNU 通用 ifclassq 队列，跨 CPU 发包都可能触发；reboot 残留 QEMU 由 `mac2go-live-user` 开启 liveuser linger + `user@1000.service`（QEMU 进 systemd 用户 scope）解决；启动 `user@` 必须 `systemctl --no-block`，否则会卡在 fsck 画面。
+
+### 根 ext4 保护、跟随 guest 关机/重启、watchdog（2026-12-27）
+- **根分区只读运行**：`vm_start_main` 在 `ocimage` 完成后执行 `sync; mount -o remount,ro /` 再启动 QEMU；VM 正常退出/失败回 tty1 时 remount rw。VM 期间只能写独立挂载：`/boot` ESP、p3 exFAT、`/run`/tmpfs；其中日志 `/var/lib/mac2go/logs` 由 `mac2go-data-mount` bind 到 p3 `Mac2Go/logs`（无共享分区退化 tmpfs），journald 设 `Storage=volatile`，`/tmp`、`/var/lib/NetworkManager`、`/var/lib/systemd/timesync` 由 fstab 挂 tmpfs，Python 禁止写 `__pycache__`。这样长按断电后根 ext4 保持 clean，不再每次开机 fsck 恢复。
+- **QMP 跟随关机/重启**（`qemupower.py` + `vmm._run_vm_once`）：后台线程连接 QEMU QMP socket（从 `/proc/<pid>/cmdline` `-qmp unix:...` 或 `/run/user/*/reims-ctl/*.qmp` 获取）。`SHUTDOWN reason=guest-shutdown` → 等 QEMU 退出/VM 状态停止后 `systemctl --no-block poweroff`；`SHUTDOWN reason=guest-reset` 或运行 >10s 的 `RESET` 事件 → 先 `reims-ctl stop --force` 等 QEMU 停止（保证 guest 断电、不重新进系统），再 `systemctl --no-block reboot`；根 ext4 保持 ro，不被关机过程污染。
+- **watchdog 停止**：`rootfs/usr/lib/systemd/system-shutdown/mac2go-shutdown` 由 systemd 在真正 reboot/poweroff 前执行，向 `/dev/watchdog*` 写 `V` magic close 并 `sync`，避免 `watchdog0: watchdog did not stop!`。
 
 ## 4.6 slirp DNS 与在线安装器卡死修复（2026-12-26）
 

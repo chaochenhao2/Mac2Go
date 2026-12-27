@@ -42,7 +42,7 @@ mount_share() {
     fi
     if mount -o rw,noatime,uid=1000,gid=1000,umask=022 "$dev" "$SHARE" 2>/dev/null || \
        mount -o rw,noatime "$dev" "$SHARE" 2>/dev/null; then
-        mkdir -p "$SHARE/Mac2Go/macos" "$SHARE/Mac2Go/data" 2>/dev/null || true
+        mkdir -p "$SHARE/Mac2Go/macos" "$SHARE/Mac2Go/data" "$SHARE/Mac2Go/logs" 2>/dev/null || true
         touch "$SHARE/.mac2go-ready" 2>/dev/null || true
         echo "$dev" > /run/mac2go/share-dev
         echo "mac2go-data: shared partition $dev mounted at $SHARE"
@@ -131,5 +131,24 @@ fi
 
 if id liveuser >/dev/null 2>&1; then
     chown -R liveuser:liveuser "$DIR" 2>/dev/null || true
+fi
+
+# ---- 3. runtime logs: keep off root ext4 ----
+# Root ext4 is remounted read-only while the macOS VM runs (avoids repeated fsck after
+# forced power-off). Per-second logs/screenshots therefore go to a writable bind mount:
+# shared exFAT Mac2Go/logs when available (survives power-off), otherwise tmpfs.
+LOGS="$DIR/logs"
+mkdir -p "$LOGS" 2>/dev/null || true
+if ! mountpoint -q "$LOGS"; then
+    if mountpoint -q "$SHARE" && mkdir -p "$SHARE/Mac2Go/logs" 2>/dev/null; then
+        if mount --bind "$SHARE/Mac2Go/logs" "$LOGS" 2>/dev/null; then
+            echo "mac2go-data: logs dir bind-mounted to $SHARE/Mac2Go/logs"
+        fi
+    fi
+    if ! mountpoint -q "$LOGS"; then
+        if mount -t tmpfs -o size=128M,mode=1777 tmpfs "$LOGS" 2>/dev/null; then
+            echo "mac2go-data: logs dir on tmpfs (no shared partition)"
+        fi
+    fi
 fi
 exit 0

@@ -116,7 +116,9 @@ for f in mac2go mac2go-session mac2go-tui-sway mac2go-data-mount mac2go-live-use
 done
 [ -e /usr/local/bin/mac2go-hotkeyd ] && chmod 755 /usr/local/bin/mac2go-hotkeyd
 [ -e /usr/local/libexec/tscsync-report ] && chmod 755 /usr/local/libexec/tscsync-report
+[ -e /usr/lib/systemd/system-shutdown/mac2go-shutdown ] && chmod 755 /usr/lib/systemd/system-shutdown/mac2go-shutdown
 chmod 644 /etc/tscsync.conf 2>/dev/null || true
+chmod 644 /etc/systemd/journald.conf.d/99-mac2go.conf 2>/dev/null || true
 mkdir -p /usr/local/lib/mac2go
 rm -rf /usr/local/lib/mac2go/mac2go
 cp -a "$PAYLOAD/src/launcher/mac2go" /usr/local/lib/mac2go/mac2go
@@ -142,9 +144,14 @@ systemctl disable sshd.service 2>/dev/null || true
 log "写入 /etc/fstab"
 PART_ROOT=$(blkid -s PARTUUID -o value /dev/vda2)
 PART_ESP=$(blkid -s PARTUUID -o value /dev/vda1)
+mkdir -p /tmp /var/lib/NetworkManager /var/lib/systemd/timesync /var/lib/mac2go/logs
+chmod 1777 /tmp
 cat > /etc/fstab <<EOF
 PARTUUID=$PART_ROOT  /      ext4  rw,noatime  0 1
 PARTUUID=$PART_ESP   /boot  vfat  rw,noatime  0 2
+tmpfs  /tmp  tmpfs  rw,nosuid,nodev,mode=1777,size=512M  0 0
+tmpfs  /var/lib/NetworkManager  tmpfs  rw,nosuid,nodev,size=16M  0 0
+tmpfs  /var/lib/systemd/timesync  tmpfs  rw,nosuid,nodev,size=4M  0 0
 EOF
 
 log "安装 systemd-boot 到 ESP 并写入启动项"

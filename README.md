@@ -18,6 +18,10 @@
   - 同步失败时第一次自动多给一次重试（清 hang guard 再试），**连续两次失败**才按该 CPU 永久 1 核并禁用 tscsync；
   - 每个 CPU（含微码）的状态记在共享分区 `preferences.json` 的 `tsc.by_cpu`，旧 CPU 记录保留并存；BIOS/微码更新后 key 变化会自动重新尝试 sync；TSC 正常的 CPU 不处理、不询问，直接多核；
   - QEMU 运行期后台轻量采样，启发式只写日志，只有确认 guest RAM 出现 XNU panic 文本才自动切 1 核重启并记录；诊断可用 `tscsync-status`。
+- **保护根文件系统 / 跟随 macOS 关机重启 /  watchdog**：
+  - 启动 macOS 前把 Linux 根 ext4 重新挂为只读（运行期日志改放 p3 `Mac2Go/logs`，journald 改 volatile，/tmp 等用 tmpfs），强断电后根分区保持 clean，不再每次 fsck 修复；
+  - 后台监听 QEMU QMP：在 macOS 里选「关机」→ 等 QEMU 停止后 Linux 真正关机；选「重新启动」→ 等 QEMU 断电后 Linux 真正重启；
+  - 系统关机/重启前向 `/dev/watchdog*` 写 magic close，避免 `watchdog0: watchdog did not stop!` 警告。
 - **联网校时与 DNS**：连上网络后自动 NTP 校时（失败用 HTTP `Date` 兜底）；启动 VM 前探测支持 Apple HTTPS(TYPE65) 记录的公共 DNS（如 223.5.5.5/119.29.29.29）并放到 `/etc/resolv.conf` 第一位，避免 QEMU slirp 只用运营商 DNS 导致 macOS 在线安装器卡死在「正在载入安装信息」（上游 issue #286）。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。
