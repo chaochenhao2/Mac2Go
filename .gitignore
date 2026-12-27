@@ -13,3 +13,6 @@ __pycache__/
 *.pyc
 .vscode/
 .idea/
+
+# 本地宣传视频（不纳入 git）
+video/
