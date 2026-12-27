@@ -207,3 +207,4 @@ Mac2Go：做一个**可随身携带（Linux-To-Go）** 的 Linux 系统，开机
 - [ ] 真机（Ryzen 7 H 255 + Radeon 780M）外接移动硬盘启动实测（交给用户）：建议 ≥32G，DD/raw 模式写入 `out/mac2go.img`，UEFI 引导 + 关闭 Secure Boot + 开启 SVM
 - [ ] 直通（AMD 独显）分支在独显机器上验证
 - 注意：当前 `out/mac2go.img` 是 10G 基础镜像，写到更大移动硬盘会自动获得 exFAT 共享分区给 macOS 磁盘/恢复镜像/普通文件；在 10G 测试盘内装完整 macOS 空间不够（约需 30–40G）
+- [x] GitHub 仓库与发行版（2026-12-27）：仓库 https://github.com/chaochenhao2/Mac2Go（public，main 已推送）；Release `v2026.12.27` 上传 10G raw 镜像的 7z 分卷 `mac2go-2026-12-27.img.7z.001`（1.99GB）+ `.002`（475MB）。构建产物 GitHub Release 单文件上限 2GiB，故用 `7z a -t7z -v1900m` 分卷；`gh` 环境里 `GH_TOKEN`（ghu_）无 createRepository 权限，需 `unset GH_TOKEN` 用 keyring 的 gho_ 账号；全局 git 配置有 `url.https://gh-proxy.org/https://github.com/.insteadOf=https://github.com/`，推送时用临时 `GIT_CONFIG_GLOBAL=D:/_work/gitconfig_github`（仅含 gh credential helper）直连 github.com；`gh release create` 需显式 `-R chaochenhao2/Mac2Go`（否则 gh 因 remote 被代理改写报未知主机）

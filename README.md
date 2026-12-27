@@ -2,6 +2,9 @@
 
 一个可随身携带的 Linux-To-Go 系统（刷进 U 盘到处插）：开机自动加载驱动、配置网络、检测 GPU，自动判断用 **GPU 直通（VFIO）** 还是 **Reims vGPU（Metal → Vulkan 转译）**，然后全屏启动带显卡加速的 macOS 虚拟机。
 
+- 仓库：https://github.com/chaochenhao2/Mac2Go
+- 发行版（预构建 10G raw 镜像，7z 分卷）：https://github.com/chaochenhao2/Mac2Go/releases/latest 。下载 `mac2go-*.img.7z.001` 和 `.002` 到同一目录，解压 `.001` 得 `mac2go.img`，再写入 U 盘/移动硬盘（或 Windows 用 `tools/flash_usb.py`）。
+
 - 虚拟机里按 **`Ctrl + Win + Alt + Shift`** 随时切回 Linux 终端（tty2），再按一次切回 macOS。
 - WiFi 配置、已保存网络、macOS 虚拟机磁盘都持久化在启动盘里，换电脑也能带着走。
 - **移动硬盘布局**：10G 基础镜像 DD 写入 ≥32G 移动硬盘后，首次启动会自动在盘尾未分配空间创建 **exFAT 共享分区（卷标 LABEL=MAC2GOSHARE，exFAT 卷标最长 11 字符）** 并挂到 `/var/lib/mac2go/shared`：
