@@ -459,17 +459,22 @@ def ensure_patched_opencore(paths) -> bool:
     except OSError:
         marker_text = ""
 
-    # 当前是 raw 镜像（可能是 reims-ctl 刚合并新 kexts 的 opencore.img）：每次都校验补丁，
-    # 这样即使 reims-ctl 之后重建/合并了镜像，下次启动也会重新补上，不会丢失。
+    # 当前是 raw 镜像（可能是 reims-ctl 刚合并新 kexts 的 opencore.img）：用
+    # 补丁版本 + 文件名 + 大小 + mtime_ns 记录指纹；文件没变（绝大多数启动）直接跳过，
+    # 避免每次启动都解析 128MB raw 镜像拖慢 VM 启动；reims-ctl 合并/重建会改 mtime → 重打。
     if cur_name and cur_fmt == "raw":
         cur_path = vm_dir / cur_name
         if cur_path.exists():
-            want = f"{PATCH_VERSION}:{cur_name}"
             try:
+                st = cur_path.stat()
+                want = f"{PATCH_VERSION}:{cur_name}:{st.st_size}:{st.st_mtime_ns}"
+                if marker_text == want:
+                    return True
                 msg = patch_raw_image(cur_path, extra_boot_arg="debug=0x100")
                 _log(paths, f"[{cur_name}] {msg}")
-                if marker_text != want:
-                    marker.write_text(want + "\n", encoding="utf-8")
+                st2 = cur_path.stat()
+                marker.write_text(f"{PATCH_VERSION}:{cur_name}:{st2.st_size}:{st2.st_mtime_ns}\n",
+                                  encoding="utf-8")
                 return True
             except Exception as exc:
                 _log(paths, f"OpenCore 补丁失败（{cur_name}）: {exc!r}")
@@ -515,7 +520,9 @@ def ensure_patched_opencore(paths) -> bool:
         new_text = re.sub(r'(?m)^(\s*opencore_format\s*=\s*)"[^"]*"', r'\1"raw"', new_text)
         if new_text != text:
             vm_toml.write_text(new_text, encoding="utf-8")
-        marker.write_text(f"{PATCH_VERSION}:opencore-mac2go.img\n", encoding="utf-8")
+        st_raw = raw_path.stat()
+        marker.write_text(f"{PATCH_VERSION}:opencore-mac2go.img:{st_raw.st_size}:{st_raw.st_mtime_ns}\n",
+                          encoding="utf-8")
     except OSError as exc:
         _log(paths, f"更新 vm.toml 失败: {exc!r}")
         return False

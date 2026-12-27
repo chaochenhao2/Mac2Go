@@ -22,6 +22,7 @@
   - 启动 macOS 前把 Linux 根 ext4 重新挂为只读（运行期日志改放 p3 `Mac2Go/logs`，journald 改 volatile，/tmp 等用 tmpfs），强断电后根分区保持 clean，不再每次 fsck 修复；
   - 后台监听 QEMU QMP：在 macOS 里选「关机」→ 等 QEMU 停止后 Linux 真正关机；选「重新启动」→ 等 QEMU 断电后 Linux 真正重启；
   - 系统关机/重启前向 `/dev/watchdog*` 写 magic close，避免 `watchdog0: watchdog did not stop!` 警告。
+- **启动衔接优化**：TUI 启动后会一直显示“正在启动 macOS…等待 QEMU 窗口出现”，不再提前退出留黑屏；同时去掉启动阶段全局 `sync`、缓存已校验的 OpenCore 补丁并跳过重复解析，缩短到 QEMU 窗口出现的时间。
 - **联网校时与 DNS**：连上网络后自动 NTP 校时（失败用 HTTP `Date` 兜底）；启动 VM 前探测支持 Apple HTTPS(TYPE65) 记录的公共 DNS（如 223.5.5.5/119.29.29.29）并放到 `/etc/resolv.conf` 第一位，避免 QEMU slirp 只用运营商 DNS 导致 macOS 在线安装器卡死在「正在载入安装信息」（上游 issue #286）。
 - 启动失败（例如在没有真实 GPU 的嵌套虚拟机里）会自动回退 `vmware-svga` 重试一次，仍失败则在退回终端时显示错误摘要并写入 `logs/last-error.txt`。
 - OpenCore 默认带内核 `-v` 详细启动；`vm-start` 前会自动把 reims-ctl 的 `opencore.qcow2` 转为自备 raw 镜像并给 `config.plist` 追加 AMD_Vanilla 的 “Remove non-monotonic time panic” 内核补丁（AMD 宿主机 KVM 必需）。

@@ -6,7 +6,6 @@ DIR=/var/lib/mac2go/logs
 mkdir -p "$DIR" 2>/dev/null || true
 log() {
     echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null || true
-    sync 2>/dev/null || true
 }
 
 if ! command -v grim >/dev/null 2>&1; then
@@ -21,12 +20,13 @@ fi
 rm -f "$DIR/screen-tmp.png" 2>/dev/null || true
 log "开始屏幕采集（WAYLAND_DISPLAY=$WAYLAND_DISPLAY）"
 parent_pid=${PPID:-0}
+# 等 QEMU/向导启动交接完成再开始截屏，避免 startup 阶段抢 U 盘/CPU
+sleep 5
 while kill -0 "$parent_pid" 2>/dev/null; do
     if grim "$DIR/screen-tmp.png" >> "$LOG" 2>&1; then
         if [ -s "$DIR/screen-tmp.png" ]; then
             [ -f "$DIR/screen-latest.png" ] && mv -f "$DIR/screen-latest.png" "$DIR/screen-prev.png"
             mv -f "$DIR/screen-tmp.png" "$DIR/screen-latest.png"
-            sync 2>/dev/null || true
         fi
     else
         log "grim 失败 rc=$?"

@@ -1,6 +1,7 @@
 [Unit]
 Description=Record tscsync result and clear its hang guard
 RequiresMountsFor=/boot
+After=mac2go-data.service
 Before=system-update-pre.target
 
 [Service]

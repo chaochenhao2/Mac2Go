@@ -137,18 +137,30 @@ fi
 # Root ext4 is remounted read-only while the macOS VM runs (avoids repeated fsck after
 # forced power-off). Per-second logs/screenshots therefore go to a writable bind mount:
 # shared exFAT Mac2Go/logs when available (survives power-off), otherwise tmpfs.
+mount_runtime_dir() {
+    target="$1"
+    share_sub="$2"
+    size="$3"
+    mode="$4"
+    mkdir -p "$target" 2>/dev/null || true
+    if mountpoint -q "$target"; then
+        return 0
+    fi
+    if mountpoint -q "$SHARE" && mkdir -p "$SHARE/Mac2Go/$share_sub" 2>/dev/null; then
+        if mount --bind "$SHARE/Mac2Go/$share_sub" "$target" 2>/dev/null; then
+            echo "mac2go-data: $target bind-mounted to $SHARE/Mac2Go/$share_sub"
+            return 0
+        fi
+    fi
+    if mount -t tmpfs -o "size=$size,mode=$mode" tmpfs "$target" 2>/dev/null; then
+        echo "mac2go-data: $target on tmpfs (no shared partition)"
+        return 0
+    fi
+    return 1
+}
 LOGS="$DIR/logs"
-mkdir -p "$LOGS" 2>/dev/null || true
-if ! mountpoint -q "$LOGS"; then
-    if mountpoint -q "$SHARE" && mkdir -p "$SHARE/Mac2Go/logs" 2>/dev/null; then
-        if mount --bind "$SHARE/Mac2Go/logs" "$LOGS" 2>/dev/null; then
-            echo "mac2go-data: logs dir bind-mounted to $SHARE/Mac2Go/logs"
-        fi
-    fi
-    if ! mountpoint -q "$LOGS"; then
-        if mount -t tmpfs -o size=128M,mode=1777 tmpfs "$LOGS" 2>/dev/null; then
-            echo "mac2go-data: logs dir on tmpfs (no shared partition)"
-        fi
-    fi
-fi
+HOME_DIR="$DIR/home"
+mount_runtime_dir "$LOGS" "logs" "128M" "1777" || true
+# reims-vgpu/QEMU 会用 HOME 写 .cache/reims-vgpu-rt 编译缓存；放 p3 或 tmpfs，根分区才能只读
+mount_runtime_dir "$HOME_DIR" "home" "64M" "0755" || true
 exit 0

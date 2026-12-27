@@ -27,4 +27,7 @@ fi
 	echo "clocksource: $(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)"
 } >"$OUT"
 chmod 0644 "$OUT"
+# 同步一份到持久日志目录（p3 Mac2Go/logs），便于跨重启诊断 tscsync 是否执行/生效
+mkdir -p /var/lib/mac2go/logs 2>/dev/null || true
+cp -f "$OUT" /var/lib/mac2go/logs/tscsync-result.txt 2>/dev/null || true
 cat "$OUT"

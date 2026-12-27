@@ -420,10 +420,58 @@ def _close_sway() -> None:
         run_cmd(["swaymsg", "exit"], timeout=10)
 
 
+def _root_writable_holders() -> list[str]:
+    """列出当前仍以可写方式打开根 ext4 上文件的进程/路径，便于诊断 remount ro EBUSY。"""
+    skip = (
+        "/boot", "/run", "/tmp", "/dev", "/proc", "/sys",
+        "/var/lib/mac2go/logs", "/var/lib/mac2go/home", "/var/lib/mac2go/shared",
+    )
+    out: list[str] = []
+    try:
+        pids = [p for p in Path("/proc").iterdir() if p.name.isdigit()]
+    except OSError:
+        return out
+    for pd in pids:
+        pid = pd.name
+        try:
+            comm = (pd / "comm").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            comm = "?"
+        try:
+            fds = list((pd / "fd").iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if not target.startswith("/") or target.startswith(skip):
+                continue
+            try:
+                info = (pd / "fdinfo" / fd.name).read_text(encoding="utf-8", errors="replace")
+                flags = 0
+                for line in info.splitlines():
+                    if line.startswith("flags:"):
+                        flags = int(line.split(":", 1)[1].strip(), 8)
+                        break
+            except (OSError, ValueError):
+                continue
+            if flags & 3:  # O_WRONLY=1 / O_RDWR=2
+                out.append(f"{pid}({comm}):{target}")
+                if len(out) >= 20:
+                    return out
+    return out
+
+
 def _remount_root(paths, readonly: bool) -> bool:
     """VM 运行前把根 ext4 挂成只读（运行期写入都在 p3/ESP/tmpfs），避免硬断电后重复 fsck。"""
     target = "ro" if readonly else "rw"
-    run_cmd(priv() + ["sync"], timeout=30)
+    if readonly:
+        holders = _root_writable_holders()
+        _log_line(paths, f"[rootfs] 根分区可写打开者: {holders if holders else '无'}")
+    # 只同步根文件系统所在 fs，避免全盘 sync 长时间 flush p3/qcow2 卡住启动
+    run_cmd(priv() + ["sync", "-f", "/"], timeout=30)
     rc, out = run_cmd(priv() + ["mount", "-o", f"remount,{target}", "/"], timeout=20)
     _log_line(paths, f"[rootfs] remount root {target} rc={rc} {(out or '').strip()[:160]}")
     return rc == 0

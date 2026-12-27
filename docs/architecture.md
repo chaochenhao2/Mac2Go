@@ -214,6 +214,7 @@ python tools/run_test_vm.py --seconds 80
 - **根分区只读运行**：`vm_start_main` 在 `ocimage` 完成后执行 `sync; mount -o remount,ro /` 再启动 QEMU；VM 正常退出/失败回 tty1 时 remount rw。VM 期间只能写独立挂载：`/boot` ESP、p3 exFAT、`/run`/tmpfs；其中日志 `/var/lib/mac2go/logs` 由 `mac2go-data-mount` bind 到 p3 `Mac2Go/logs`（无共享分区退化 tmpfs），journald 设 `Storage=volatile`，`/tmp`、`/var/lib/NetworkManager`、`/var/lib/systemd/timesync` 由 fstab 挂 tmpfs，Python 禁止写 `__pycache__`。这样长按断电后根 ext4 保持 clean，不再每次开机 fsck 恢复。
 - **QMP 跟随关机/重启**（`qemupower.py` + `vmm._run_vm_once`）：后台线程连接 QEMU QMP socket（从 `/proc/<pid>/cmdline` `-qmp unix:...` 或 `/run/user/*/reims-ctl/*.qmp` 获取）。`SHUTDOWN reason=guest-shutdown` → 等 QEMU 退出/VM 状态停止后 `systemctl --no-block poweroff`；`SHUTDOWN reason=guest-reset` 或运行 >10s 的 `RESET` 事件 → 先 `reims-ctl stop --force` 等 QEMU 停止（保证 guest 断电、不重新进系统），再 `systemctl --no-block reboot`；根 ext4 保持 ro，不被关机过程污染。
 - **watchdog 停止**：`rootfs/usr/lib/systemd/system-shutdown/mac2go-shutdown` 由 systemd 在真正 reboot/poweroff 前执行，向 `/dev/watchdog*` 写 `V` magic close 并 `sync`，避免 `watchdog0: watchdog did not stop!`。
+- **启动黑屏空档优化（2026-12-27）**：`screen-watch` 不再每帧/启动时全局 `sync`（会把 p3/qcow2 整盘 flush 阻塞同 U 盘启动），并延后 5s 首帧；`ocimage` marker 用 `版本:文件名:size:mtime_ns` 跳过未变化的 128MB raw 解析；`_remount_root` 用 `sync -f /` 只刷根 ext4；`wizard._wait_qemu_window()` 保持 TUI 启动页直到 `swaymsg -t get_tree` 看到 QEMU 窗口再关 foot。若 `rootfs remount ro rc=32`（mount point busy），`_root_writable_holders()` 会把仍以可写方式打开根 ext4 文件的进程/路径写进 `vm-start.log` 便于排查。
 
 ## 4.6 slirp DNS 与在线安装器卡死修复（2026-12-26）
 

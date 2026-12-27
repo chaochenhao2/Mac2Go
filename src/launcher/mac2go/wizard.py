@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import curses
+import json
 import os
 import shutil
 import time
@@ -437,6 +438,56 @@ def _pref_net_flow(ui: tui.UI, store: Store, pref: dict, require_net: bool) -> n
     return netwizard.NetResult("none")
 
 
+def _qemu_window_visible() -> bool:
+    """sway 窗口树里是否已经出现 QEMU 窗口（除启动向导终端外的窗口）。"""
+    if not (os.environ.get("SWAYSOCK") and shutil.which("swaymsg")):
+        return False
+    rc, out = run_cmd(["swaymsg", "-t", "get_tree", "-r"], timeout=3)
+    if rc != 0 or not out:
+        return False
+    try:
+        tree = json.loads(out)
+    except ValueError:
+        return False
+
+    def walk(n) -> bool:
+        if not isinstance(n, dict):
+            return False
+        if n.get("type") == "con":
+            aid = str(n.get("app_id") or "").lower()
+            name = str(n.get("name") or "").lower()
+            if "qemu" in aid or "reims" in aid or "qemu" in name or "reims" in name:
+                return True
+            if aid and aid not in ("mac2go-tui", "foot"):
+                return True
+        for key in ("nodes", "floating_nodes"):
+            for c in n.get(key) or []:
+                if walk(c):
+                    return True
+        return False
+
+    return walk(tree)
+
+
+def _wait_qemu_window(ui: tui.UI, paths: Paths, timeout: float = 30.0) -> None:
+    """保持 TUI 的“正在启动”画面，直到 QEMU 窗口出现再关闭终端，避免长黑屏空档。"""
+    spins = "◐◓◑◒"
+    t0 = time.monotonic()
+    i = 0
+    while time.monotonic() - t0 < timeout:
+        if _qemu_window_visible():
+            _tui_log(paths, f"检测到 QEMU 窗口（等待 {time.monotonic() - t0:.1f}s），关闭启动向导终端")
+            return
+        i += 1
+        try:
+            ui.busy("启动 macOS", "启动 macOS",
+                    f"正在启动 macOS 虚拟机，等待 QEMU 窗口出现 {spins[i % len(spins)]}…")
+        except curses.error:
+            pass
+        time.sleep(0.3)
+    _tui_log(paths, f"等待 QEMU 窗口超时（{timeout:.0f}s），关闭启动向导终端")
+
+
 def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
                hw: dict, pref: dict) -> None:
     """有有效偏好时的无按键主流程：换电脑自动适配 → KVM 检查 → 按偏好联网 → ensure_vm → 全屏启动。"""
@@ -527,7 +578,7 @@ def _fast_boot(ui: tui.UI, paths: Paths, store: Store, vm_state: vmm.VmState,
     _tui_log(paths, f"启动 macOS：mode={mode} 分辨率={resolution} 网络={net.kind}")
     ui.busy("启动 macOS", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
     vmm.spawn_vm(paths)
-    time.sleep(0.6)
+    _wait_qemu_window(ui, paths)
 
 
 def _main(stdscr, paths: Paths, store: Store) -> None:
@@ -678,7 +729,7 @@ def _main(stdscr, paths: Paths, store: Store) -> None:
         ui.busy("3/3 虚拟机", "启动 macOS", "正在把画面切到 macOS 全屏窗口…")
         vmm.spawn_vm(paths)
         _tui_log(paths, "spawn_vm 已调用，等待 vm-run 接管")
-        time.sleep(0.6)
+        _wait_qemu_window(ui, paths)
         # _main 返回后 curses 结束 → foot 关闭 → 只剩 QEMU 无边框窗口铺满屏幕
     except KeyboardInterrupt:
         _quit(ui)

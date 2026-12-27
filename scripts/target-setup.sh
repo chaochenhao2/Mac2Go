@@ -144,7 +144,7 @@ systemctl disable sshd.service 2>/dev/null || true
 log "写入 /etc/fstab"
 PART_ROOT=$(blkid -s PARTUUID -o value /dev/vda2)
 PART_ESP=$(blkid -s PARTUUID -o value /dev/vda1)
-mkdir -p /tmp /var/lib/NetworkManager /var/lib/systemd/timesync /var/lib/mac2go/logs
+mkdir -p /tmp /var/lib/NetworkManager /var/lib/systemd/timesync /var/log/journal /var/lib/mac2go/logs
 chmod 1777 /tmp
 cat > /etc/fstab <<EOF
 PARTUUID=$PART_ROOT  /      ext4  rw,noatime  0 1
@@ -152,6 +152,7 @@ PARTUUID=$PART_ESP   /boot  vfat  rw,noatime  0 2
 tmpfs  /tmp  tmpfs  rw,nosuid,nodev,mode=1777,size=512M  0 0
 tmpfs  /var/lib/NetworkManager  tmpfs  rw,nosuid,nodev,size=16M  0 0
 tmpfs  /var/lib/systemd/timesync  tmpfs  rw,nosuid,nodev,size=4M  0 0
+tmpfs  /var/log/journal  tmpfs  rw,nosuid,nodev,size=32M  0 0
 EOF
 
 log "安装 systemd-boot 到 ESP 并写入启动项"
